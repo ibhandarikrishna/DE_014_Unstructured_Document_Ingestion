@@ -77,6 +77,12 @@ Anomaly evaluation excludes history and unlabelled records. Two positives in one
 
 ## Demo script
 
+**Explain the row counts:** “We received 600 invoices. Two reused earlier texts, so we needed 598 successful extractions. One simulated timeout added a failed attempt, bringing the attempt log to 599. No receipt was lost.”
+
+**Limitations for the deck:** Only two of the 392 labelled examples were positive. The measured precision and recall do not predict performance on new data. The 11 invoices with corrections (12 fields) reflect this model run and may differ on a fresh run.
+
+For public screenshots, use the review notebook's masked result, not the underlying approval table. Crop account details and check free-text reasons before sharing.
+
 1. **Invoice overview:** show 600 received, 590 published and INR 80,000 under review. Trace `INV-431` to `DOC-031` and `ORD-031`: INR 8,000 billed against INR 10,000 approved.
 2. **Row fixes & review:** follow 21 affected invoices to 11 published fixes, two duplicates and eight open reviews. Show the two fields fixed on DOC-308. Contrast its verified amount with DOC-044, where the source itself is malformed.
 3. **Owner queue:** open DOC-041 in the review notebook. Compare the two originals, the two failed rules, the single INR 80,000 difference, the AI explanation and the simulated hold. Nothing authorizes payment.

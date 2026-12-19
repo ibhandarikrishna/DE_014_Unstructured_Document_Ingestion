@@ -38,13 +38,14 @@
         "       concat_ws(', ', final_rule_codes) AS rules, invoice_amount, approved_amount,\n",
         "       round(robust_z, 2) AS score, excess_amount, review_status, ai_status, explanation, last_simulation,\n",
         "       CASE outcome WHEN 'RETRY_PENDING' THEN 'Retry failed extraction'\n",
-        "                    WHEN 'DUPLICATE' THEN concat('Compare with ', duplicate_of)\n",
+        "                    WHEN 'DUPLICATE' THEN concat('Keep original ', duplicate_of)\n",
         "                    WHEN 'UNACCOUNTED' THEN 'Check the latest pipeline run'\n",
-        "                    ELSE recommended_action END AS next_action\n",
-        "FROM krishna_bhandari.monitoring.invoice_operations\n",
+        "                    ELSE coalesce(q.next_action, o.recommended_action) END AS next_action\n",
+        "FROM krishna_bhandari.monitoring.invoice_operations o\n",
         "LEFT JOIN krishna_bhandari.monitoring.incident_review USING (source_id, payload_hash)\n",
+        "LEFT JOIN (SELECT source_id, payload_hash, next_action FROM krishna_bhandari.monitoring.exception_worklist) q USING (source_id, payload_hash)\n",
         "WHERE outcome <> 'PUBLISHED'\n",
-        "ORDER BY excess_amount DESC NULLS LAST, abs(robust_z) DESC NULLS LAST, source_id"
+        "ORDER BY CASE outcome WHEN 'DUPLICATE' THEN 1 ELSE 0 END, excess_amount DESC NULLS LAST, source_id"
       ]
     },
     {
@@ -328,24 +329,24 @@
                 {"fieldName":"source_id","displayName":"Receipt"},
                 {"fieldName":"invoice_id","displayName":"Invoice"},
                 {"fieldName":"outcome","displayName":"Outcome"},
-                {"fieldName":"contractor","displayName":"Contractor"},
                 {"fieldName":"rules","displayName":"Failed rules"},
-                {"fieldName":"score","displayName":"Robust z"},
-                {"fieldName":"excess_amount","displayName":"Excess (INR)"},
                 {"fieldName":"next_action","displayName":"Next action"},
-                {"fieldName":"ai_status","displayName":"AI status"},
+                {"fieldName":"review_status","displayName":"Review"},
+                {"fieldName":"excess_amount","displayName":"Excess (INR)"},
+                {"fieldName":"contractor","displayName":"Contractor"},
+                {"fieldName":"score","displayName":"Robust z"},
+                {"fieldName":"ai_status","displayName":"Explanation status"},
                 {"fieldName":"explanation","displayName":"AI explanation"},
                 {"fieldName":"last_simulation","displayName":"Last simulation"},
                 {"fieldName":"work_order_id","displayName":"Order"},
                 {"fieldName":"invoice_amount","displayName":"Billed (INR)"},
                 {"fieldName":"approved_amount","displayName":"Approved (INR)"},
-                {"fieldName":"review_status","displayName":"Review"},
                 {"fieldName":"batch_id","displayName":"Batch"}
               ]},
-              "frame":{"title":"Exceptions and next actions","showTitle":true,"description":"monitoring.invoice_operations · Search by receipt, invoice, contractor or rule. Empty when every receipt is published.","showDescription":true}
+              "frame":{"title":"Exceptions and next actions","showTitle":true,"description":"HELD invoices still need review. DUPLICATE submissions were blocked. Simulations do not close cases. Source: monitoring.invoice_operations.","showDescription":true}
             }
           },
-          "position":{"x":0,"y":10,"width":6,"height":5}
+          "position":{"x":0,"y":10,"width":6,"height":7}
         },
         {
           "widget":{
@@ -374,7 +375,7 @@
               "frame":{"title":"Published invoice register","showTitle":true,"description":"gold.trusted_invoices · Trace a published bill back to both source receipts.","showDescription":true}
             }
           },
-          "position":{"x":0,"y":15,"width":6,"height":6}
+          "position":{"x":0,"y":17,"width":6,"height":6}
         }
       ]
     },

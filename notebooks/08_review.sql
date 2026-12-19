@@ -62,6 +62,8 @@ BEGIN
     ) s ON t.action_id = s.action_id
     WHEN NOT MATCHED THEN INSERT *;
   END IF;
-  SELECT action_id, actor, action_at, source_id, action, reason, projected_affected_rows, dry_run, run_id
+  -- Keep the actor in the private audit log, not in the result shown during the demo.
+  SELECT action_id, IF(actor IS NULL, 'Not recorded', 'Identity withheld') AS reviewer,
+         action_at, source_id, action, reason, projected_affected_rows, dry_run, run_id
   FROM krishna_bhandari.monitoring.approval_history WHERE source_id = v_source ORDER BY action_at DESC;
 END;

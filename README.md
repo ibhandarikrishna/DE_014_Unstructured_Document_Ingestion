@@ -6,6 +6,14 @@ The [organisers' brief](./docs/REQUIREMENTS.md) defines the requirements. The [C
 
 **How we approached it (FDE view):** Each open exception has one owner, a next action, deadline and priority. Each batch has a reconciliation verdict. See [FDE discovery and rollout](./docs/fde-discovery-and-rollout-2026-12-19.md).
 
+## Notebook run order
+
+1. Run `00_setup` once. For each batch (`history`, then `clean`, then `fault`), run Bronze (`01` → `02`) followed by Silver and Gold (`03` → `04` → `05` → `06` → `07`, `mode=batch`).
+2. After the first successful history batch, run [08_operations.sql](./notebooks/08_operations.sql) then [10_operating_model.sql](./notebooks/10_operating_model.sql) **once** to install reporting, routing and certification. Then continue with clean and fault. For the retry demo, [simulate the timeout](#run-silver-and-gold) on the first full fault run only.
+3. The two `08_` notebooks serve different roles: **operations** installs the views; **[review](./notebooks/08_review.sql)** is an on-demand interface for a human. Inspect a held receipt after the fault retry, record a simulation, replay fault, then run [09_test_evidence.sql](./notebooks/09_test_evidence.sql) last.
+
+**Why 599 extraction rows for 600 receipts?** Two resubmissions reused earlier payloads, leaving 598 distinct invoice texts. Silver stores **598 successful extractions + one simulated failed attempt = 599 attempts**. The retry succeeded and is already included in the 598. All 600 receipts have a disposition.
+
 ## Databricks setup
 
 Deploy [the Databricks bundle](./databricks.yml) from the repository root with the Databricks CLI (tested with 1.10.0). Use browser OAuth for the [hackathon workspace](https://diggibyte.databricks.com/?o=7474644116043573). You need access to the `krishna_bhandari` serverless SQL warehouse, permission to create schemas in the assigned catalog, and permission to create jobs and dashboards.

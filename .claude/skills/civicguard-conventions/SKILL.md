@@ -75,9 +75,7 @@ Precedence when several apply: `RETRY_PENDING` > `DUPLICATE` > `HELD` > `PUBLISH
 
 ## Notebook run order (`notebooks/`)
 
-`00_setup.sql` → `01_stage_to_volume.py` → `02_bronze_ingestion.sql` → `03_ai_extraction.sql` → `04_silver_validation.sql` → `05_anomaly_detection.sql` → `06_gold_publish.sql` → `07_ai_investigation.sql` → `08_operations.sql` → `09_test_evidence.sql`.
-The `civicguard_bronze` bundle job runs 01 and 02 with the same `batch_id`.
-Notebooks 02 to 06 take a `:batch_id` parameter; run them for `history`, then `clean`, then `fault`.
+Follow the [README order](../../../README.md#notebook-run-order). Run `00_setup.sql` once, then `civicguard_bronze` (01–02) and `civicguard_silver_gold` (03–07, `mode=batch`) for `history`, `clean`, `fault` in order. After history install `08_operations.sql` then `10_operating_model.sql`. Use `08_review.sql` for a simulated review after the fault retry, replay fault and run `09_test_evidence.sql` last.
 Each notebook starts `DECLARE OR REPLACE VARIABLE v_run_id STRING DEFAULT uuid();`. SQL session variables use a `v_` prefix so they never collide with a column such as `run_id`.
 
 ## Hard rules
