@@ -1,0 +1,9 @@
+# Local credentials and Databricks CLI state
+.env
+.env.*
+!.env.example
+.databrickscfg
+.databricks/
+
+# Notebook checkpoints
+.ipynb_checkpoints/
