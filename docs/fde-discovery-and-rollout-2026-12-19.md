@@ -16,7 +16,7 @@ We read that as a **routing and ownership problem**, not a detection problem. De
 |---|---|---|---|
 | Accounts payable clerk | Pay, hold or send back this bill | Reads every bill, copies numbers into spreadsheets | 590 of 600 bills need no manual reading; only 8 held bills reach them, each with evidence side by side |
 | Finance supervisor | Which exceptions first? Can today's report be used? | No priority, no trust signal, so everything is rechecked | A **prioritised queue** and a **batch trust certificate** |
-| Platform engineer | Is this failure mine? | Cannot tell a timeout from a bad document | Technical failures are tagged `TECHNICAL`, retried automatically, never sent to finance |
+| Platform engineer | Is this failure mine? | Cannot tell a timeout from a bad document | Technical failures are tagged `TECHNICAL`; rerunning the job retries only unfinished extraction work |
 | Work-order feed team | Did our feed break something? | Learns days later | `SCHEMA_DRIFT` and `WORK_ORDER_NOT_FOUND` routed to them as *dependency* issues |
 | Contractor | What exactly must I resubmit? | Vague rejections, repeated payment cycles | A specific request: "the total is missing", "the order number WO-999 does not exist" |
 | Auditor | Prove nothing was lost and every decision was justified | Evidence spread across emails and spreadsheets | Raw evidence kept unchanged, reconciliation to zero unaccounted, append-only review log |
@@ -38,7 +38,7 @@ This is the core FDE design decision. We encoded it as **configuration, not code
 | `LATE_ARRIVAL` | Freshness | Finance reviewer | Confirm the late submission is acceptable | No | 72 h |
 | `DUPLICATE_INVOICE` | Uniqueness | Automatic | Record it; never pay twice; no action needed | No | - |
 
-The result is the view `monitoring.exception_worklist`: **one queue per owner**, so the operations team sees "2 items for the feed team, 3 for contractors, 3 for finance" instead of "8 errors".
+The result is the view `monitoring.exception_worklist`: **one queue per owner**. The measured split was two for the feed team, two for contractors and four for finance. Auto-retry indicates eligibility; the demonstration used an explicit rerun.
 
 ## 3. Prioritise by risk and money, transparently
 
@@ -64,14 +64,25 @@ Finance reporting should read Gold only for certified batches. This turns reconc
 
 ## 5. Measure value in the customer's language
 
-| Metric | Expected on the sample | Why it matters |
+**Before and after:** 21 of 600 receipts showed an issue. Silver corrected 12 extracted fields on 11 invoices and published those invoices to Gold. Of the 10 left outside Gold, two were resubmissions blocked automatically and **eight needed a person**. The other 579 invoices were published without any recorded correction.
+
+| Batch | Received | Had issues | Fixed to Gold | Outside Gold | Duplicate skips | Still open | Total in Gold |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| History | 200 | 2 | 2 | 0 | 0 | 0 | 200 |
+| Clean | 100 | 2 | 2 | 0 | 0 | 0 | 100 |
+| Fault | 300 | 17 | 7 | 10 | 2 | 8 | 290 |
+| **Total** | **600** | **21** | **11** | **10** | **2** | **8** | **590** |
+
+This is a retrospective count of distinct receipts with a recorded correction, technical recovery or non-published outcome, not a claim that 21 source documents were defective. The 10 injected exceptions are distinct from the 11 invoices with corrected extraction output. `DOC-308` had two fields fixed but counts once. `DOC-042` recovered from a timeout but remains held for an anomaly; it also counts once. See [measured evidence and demo script](./evidence/test-evidence-2026-12-19.md).
+
+| Metric | Measured on the sample unless noted | Why it matters |
 |---|---|---|
 | Straight-through rate | 590 / 600 = **98.3%** | Bills that need no human reading |
 | Excess under review | **₹80,000** (counted once) | Money at risk, framed as "to investigate", never "fraud" or "saved" |
 | Exceptions by owner | Contractor 2 · Feed team 2 · Finance 4 | Shows the routing problem is solved |
 | Unaccounted receipts | **0** | Nothing lost; the audit question answered |
 | Clerk time (assumption) | ~60 h → ~1 h per 600 bills | *Assumes 6 min per manual check.* To be validated in shadow mode, not claimed as fact |
-| AI cost per bill | 598 extractions + ~8 explanations | Cost is predictable and cached; replays cost nothing |
+| AI workload | 598 successful distinct extractions + 8 explanations | The measured full replay made zero AI calls. This excludes compute cost and the model connectivity probe. |
 
 ## 6. Assumptions we made explicit (and would confirm with the customer)
 

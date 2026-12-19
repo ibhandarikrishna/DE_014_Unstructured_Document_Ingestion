@@ -1,10 +1,10 @@
 # CivicGuard AI | DE-014
 
-**Proposed demo:** Match a municipal contractor's free-text invoice to a JSON work order. If an invoice claims INR 90,000 against an approved INR 10,000, hold it for review and show the original documents and the INR 80,000 difference.
+**Measured result:** Of 600 invoices, 21 had an issue. Silver corrected 12 fields across 11 invoices that reached Gold. Two duplicate submissions were blocked, leaving **8 invoices for review** and INR 80,000 excess under review. [See the measured checkpoints and demo walkthrough](./docs/evidence/test-evidence-2026-12-19.md).
 
 The [organisers' brief](./docs/REQUIREMENTS.md) defines the requirements. The [CivicGuard AI plan](./docs/PLAN.md) covers the architecture, demo and three-hour schedule. The bundle includes setup, [Bronze ingestion](./notebooks/02_bronze_ingestion.sql) and a separate [Silver and Gold job](#run-silver-and-gold) for the [synthetic dataset](./dataset/).
 
-**How we approached it (FDE view):** we designed around who must act, not just what to detect. Every exception is routed to one owner (contractor, work-order feed team, finance reviewer or platform) with a next action, deadline and transparent priority. Every batch gets a trust verdict before anyone uses it. See [FDE discovery and rollout](./docs/fde-discovery-and-rollout-2026-12-19.md) and run [10_operating_model.sql](./notebooks/10_operating_model.sql) after `06` to build `monitoring.rule_catalog`, `monitoring.exception_worklist` and `gold.batch_certification`.
+**How we approached it (FDE view):** Each open exception has one owner, a next action, deadline and priority. Each batch has a reconciliation verdict. See [FDE discovery and rollout](./docs/fde-discovery-and-rollout-2026-12-19.md).
 
 ## Databricks setup
 
@@ -96,17 +96,31 @@ Repeat the second command with `batch_id=clean` and then `batch_id=fault` after 
 | [04_silver_validation.sql](./notebooks/04_silver_validation.sql) | Parse work orders, validate required fields, verbatim totals, freshness and approvals, and record rule results. |
 | [05_anomaly_detection.sql](./notebooks/05_anomaly_detection.sql) | Freeze median and MAD from 200 valid history bills. Score later batches and flag absolute robust z-scores above 3.5. |
 | [06_gold_publish.sql](./notebooks/06_gold_publish.sql) | Resolve duplicates against accepted bills, publish trusted invoices, quarantine holds, and check actual destinations. `gold.business_metrics` aggregates published amounts. |
+| [07_ai_investigation.sql](./notebooks/07_ai_investigation.sql) | Explain held invoices only, using `ai_query` with `system.ai.claude-haiku-5-5`. Reuse successful responses for unchanged evidence and prompt version. Inspect SQL evidence if the service or checks fail. |
 
 To demonstrate recovery, use `--params batch_id=fault,mode=batch,simulate_failure=DOC-042` on the **first full fault run**. The job reports failure after recording `RETRY_PENDING`. Rerun with `--params batch_id=fault,mode=batch` to retry only failed payloads. Inspect `krishna_bhandari.monitoring.pipeline_runs` for per-attempt counts (`extraction.rows_in` counts AI calls) and `krishna_bhandari.monitoring.data_quality_logs` for the latest rule results per batch.
 
 ## Operations dashboard
 
-Open [CivicGuard AI - Operations](https://dbc-a1adf718-02a7.cloud.databricks.com/dashboardsv3/01f1fb78bb4c194eb473c52f33aebfb2/published?w=7474644116043573) or run `databricks bundle open civicguard_operations -p civicguard`. On a fresh deployment, run [08_operations.sql](./notebooks/08_operations.sql) once on the assigned warehouse after the first successful `mode=batch` run. It creates `monitoring.invoice_operations` and `monitoring.feed_counts` and expands `gold.business_metrics` to report by batch, department and currency. Run it as the owner of the Gold view with permission to create monitoring views.
+Open [CivicGuard AI - Operations](https://dbc-a1adf718-02a7.cloud.databricks.com/dashboardsv3/01f1fb78bb4c194eb473c52f33aebfb2/published?w=7474644116043573) or run `databricks bundle open civicguard_operations -p civicguard`. On a fresh deployment, after the first successful `mode=batch` run, run [08_operations.sql](./notebooks/08_operations.sql) then [10_operating_model.sql](./notebooks/10_operating_model.sql) once on the same warehouse. Use the owner of `gold.business_metrics` with permission to create monitoring tables and views. These views update with the underlying records.
 
 - **Invoice overview** compares billed and approved amounts, shows published totals by contractor, and lists exceptions and trusted invoices. Search by source or invoice ID. The pass rate is total published divided by total received. Excess under review counts a matched held invoice once, even if multiple rules fail.
+- **[Row fixes & review](https://diggibyte.databricks.com/dashboardsv3/01f1fb78bb4c194eb473c52f33aebfb2/published/pages/repairs?o=7474644116043573)** shows affected invoices, what reached Gold after correction, duplicates and remaining work. Compare original AI output with verified source spans. The owner queue shows priority, due time, evidence and next action.
 - **Pipeline health** shows unaccounted receipts, pending retries, duplicates, latest stage status and duration, feed volumes, replay counts, late arrivals, missing dependencies, unscored receipts and affected source IDs by rule.
 
 Select **Refresh** after each batch. Refreshes query saved data only; they never run AI, change dispositions or initiate payments. Viewers use their own warehouse and data permissions. The review queue is empty when all receipts are published.
+
+## Review, replay and test
+
+1. In [08_review.sql](./notebooks/08_review.sql), set `source_id=DOC-041` and run the first three cells. Inspect both originals, extraction attempts, rules, score and AI explanation. The last cell supports `action=INSPECT` without writing. To simulate, set `action=SIMULATE_HOLD` or `SIMULATE_REPROCESS_REQUEST`, supply `reason`, and repeat `DOC-041` in `confirm_source_id`. Only one open held receipt can be targeted. An identical confirmed request by the same actor is idempotent.
+2. Replay both jobs for `fault`, with `mode=batch` and no failure simulation for Silver and Gold. Check that both AI stages logged zero calls and that the simulation remains in `monitoring.approval_history`.
+3. Run `CREATE VOLUME IF NOT EXISTS krishna_bhandari.monitoring.test_only;` in SQL. Upload the test file once, **outside** the bundle and landing volume:
+
+```powershell
+databricks fs cp .\dataset\answer_key\expected_results.csv dbfs:/Volumes/krishna_bhandari/monitoring/test_only/expected_results.csv -p civicguard
+```
+
+4. Run [09_test_evidence.sql](./notebooks/09_test_evidence.sql) in order in one SQL notebook session. It requires the completed simulation, retry and replay. The field comparison deliberately lists raw extraction differences even if Silver recovered them. Successful `assert_true` checks return null; violations raise errors.
 
 ## Data flow
 

@@ -236,7 +236,7 @@ Show `INV-502` alongside it. A simple comparison with the approved amount would 
 
 ## Operations dashboard
 
-Refresh the [two-page operations dashboard](../README.md#operations-dashboard) before and after adding the fault files. These are the expected cumulative values, not live results:
+Refresh the [three-page operations dashboard](../README.md#operations-dashboard) before and after adding the fault files. These are the expected cumulative values; see [measured results](./evidence/test-evidence-2026-12-19.md) for the live run.
 
 | KPI | After clean | After fault |
 |---|---:|---:|
@@ -254,7 +254,7 @@ Refresh the [two-page operations dashboard](../README.md#operations-dashboard) b
 
 Calculate excess once per unique matched invoice with valid amounts using `greatest(invoice_amount - approved_amount, 0)`. Never sum failed-rule rows. Otherwise the two flags on `INV-501` would incorrectly turn ₹80,000 into ₹1,60,000.
 
-Below these metrics, we will provide an exception investigation interface.
+**Row fixes & review:** 21 distinct invoices showed an issue. Silver corrected 12 fields on 11 invoices that reached Gold. Of the 10 remaining outside Gold, two were duplicates and eight need review. The recovered extraction for `DOC-042` is one of those eight, not a ninth case.
 
 The reviewer can select an invoice, inspect the original document, see the validation failure, read the AI explanation and trigger a safe reprocessing simulation.
 
@@ -335,7 +335,7 @@ krishna_bhandari
 
 Everything will remain inside your assigned catalog.
 
-Keep risk scores in `monitoring` because they cover held invoices as well as trusted ones. The [setup notebook](../notebooks/00_setup.sql) creates only the four schemas. Use three-part names such as `krishna_bhandari.gold.trusted_invoices` in SQL.
+Keep risk scores in `monitoring` because they cover held invoices as well as trusted ones. The [setup notebook](../notebooks/00_setup.sql) creates the four schemas and run log. Use three-part names such as `krishna_bhandari.gold.trusted_invoices` in SQL.
 
 ### Notebook run order and acceptance tests
 
@@ -348,11 +348,13 @@ Keep risk scores in `monitoring` because they cover held invoices as well as tru
 | [04_silver_validation.sql](../notebooks/04_silver_validation.sql) | Validate, build business keys, match orders and record failures |
 | [05_anomaly_detection.sql](../notebooks/05_anomaly_detection.sql) | Establish the historical baseline and score new invoices |
 | [06_gold_publish.sql](../notebooks/06_gold_publish.sql) | Deduplicate against accepted invoices after scoring, publish trusted invoices, update exceptions and reconcile counts |
-| `07_ai_investigation.sql` | Generate grounded incident summaries and next actions |
-| [08_operations.sql](../notebooks/08_operations.sql) | Install reporting views for the [operations dashboard](../dashboards/civicguard_operations.lvdash.json). The simulated review action is a separate planned step. |
-| `09_test_evidence.sql` | Compare actual outcomes with labels, evaluate scores and verify replay safety |
+| [07_ai_investigation.sql](../notebooks/07_ai_investigation.sql) | Generate grounded incident summaries and next actions |
+| [08_operations.sql](../notebooks/08_operations.sql) | Install reporting views and the simulation audit table |
+| [10_operating_model.sql](../notebooks/10_operating_model.sql) | Install routing, repair summary and certification after 08 |
+| [08_review.sql](../notebooks/08_review.sql) | Inspect evidence and confirm a simulated hold or reprocessing request |
+| [09_test_evidence.sql](../notebooks/09_test_evidence.sql) | Compare actual outcomes with labels, evaluate scores and verify replay safety |
 
-Run setup once. Run the Bronze job (01–02) then 03–06 for `history`, then `clean`. Trace `INV-431` to Gold before repeating for `fault`. Inspect `INV-501` in 07–08, record a simulated action, replay `fault` and run 09. Save actual query results for the submission.
+Run setup once. Run the Bronze job (01–02) then Silver and Gold (03–07) for `history`. Install 08 operations and 10, process `clean`, then trace `INV-431` to Gold. Process `fault` with the [retry simulation](../README.md#run-silver-and-gold). Inspect `INV-501` in 08 review, record a simulated action, replay `fault` and run 09.
 
 | Checkpoint | Cumulative invoice receipts | In Gold | Held | Duplicates | Excess under review |
 |---|---:|---:|---:|---:|---:|

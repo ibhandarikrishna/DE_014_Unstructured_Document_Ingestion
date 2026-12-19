@@ -49,12 +49,29 @@
     },
     {
       "name": "repair_counts",
-      "displayName": "Source-verified fixes and technical recoveries",
+      "displayName": "Before and after: one count per affected receipt",
       "queryLines": [
-        "SELECT count(DISTINCT source_id, payload_hash) FILTER (WHERE kind = 'CORRECTION') AS corrected_receipts,\n",
-        "       count_if(kind = 'CORRECTION') AS corrected_fields,\n",
-        "       count_if(kind = 'RECOVERY') AS recovered\n",
-        "FROM krishna_bhandari.monitoring.receipt_repairs"
+        "SELECT sum(affected) AS affected, sum(fixed_published) AS fixed_published,\n",
+        "       sum(outside_gold) AS outside_gold, sum(duplicate_skips) AS duplicate_skips,\n",
+        "       sum(remaining) AS remaining, sum(corrected_fields) AS corrected_fields\n",
+        "FROM krishna_bhandari.monitoring.repair_summary"
+      ]
+    },
+    {
+      "name":"repair_batches",
+      "displayName":"Invoice reconciliation by batch",
+      "queryLines":[
+        "SELECT s.batch_id, s.received, s.affected, s.fixed_published, s.outside_gold, s.duplicate_skips, s.remaining,\n",
+        "       c.published, IF(c.certified,'Certified','Check pipeline') AS verdict, s.corrected_fields, s.recovered\n",
+        "FROM krishna_bhandari.monitoring.repair_summary s JOIN krishna_bhandari.gold.batch_certification c USING (batch_id)\n",
+        "ORDER BY CASE s.batch_id WHEN 'history' THEN 1 WHEN 'clean' THEN 2 ELSE 3 END"
+      ]
+    },
+    {
+      "name":"owner_workload",
+      "displayName":"Who needs to act",
+      "queryLines":[
+        "SELECT owner_team, count(*) AS open_items FROM krishna_bhandari.monitoring.exception_worklist GROUP BY owner_team ORDER BY open_items DESC, owner_team"
       ]
     },
     {
@@ -92,13 +109,15 @@
         " CASE WHEN o.outcome = 'DUPLICATE' THEN 'Keep original; skip repeat'\n",
         "      WHEN o.outcome = 'RETRY_PENDING' THEN 'Retry failed extraction only'\n",
         "      WHEN o.outcome = 'UNACCOUNTED' THEN 'Reconcile pipeline outputs'\n",
-        "      ELSE o.recommended_action END AS next_step,\n",
-        " i.last_simulation, i.explanation, o.invoice_id\n",
+        "      ELSE coalesce(q.next_action, o.recommended_action) END AS next_step,\n",
+        " i.last_simulation, i.explanation, o.invoice_id, q.owner_team, q.priority_score,\n",
+        " date_format(from_utc_timestamp(q.due_by,'Asia/Kolkata'),'dd MMM HH:mm') AS due_ist, q.past_due\n",
         "FROM krishna_bhandari.monitoring.invoice_operations o\n",
         "LEFT JOIN krishna_bhandari.silver.validated_invoices v USING (source_id,payload_hash)\n",
         "LEFT JOIN krishna_bhandari.monitoring.incident_review i ON i.source_id=o.source_id AND i.payload_hash=o.payload_hash\n",
+        "LEFT JOIN krishna_bhandari.monitoring.exception_worklist q ON q.source_id=o.source_id AND q.payload_hash=o.payload_hash\n",
         "LEFT JOIN krishna_bhandari.silver.work_orders w ON w.work_order_source_id=v.work_order_source_id AND w.work_order_payload_hash=v.work_order_payload_hash\n",
-        "WHERE o.outcome <> 'PUBLISHED' ORDER BY o.source_id"
+        "WHERE o.outcome <> 'PUBLISHED' ORDER BY q.priority_score DESC NULLS LAST, o.source_id"
       ]
     },
     {
@@ -366,30 +385,84 @@
       "layout": [
         {
           "widget":{
-            "name":"fixed_receipts",
-            "queries":[{"name":"main_query","query":{"datasetName":"repair_counts","fields":[{"name":"corrected_receipts","expression":"`corrected_receipts`"}],"disaggregated":true}}],
-            "spec":{"version":2,"widgetType":"counter","encodings":{"value":{"fieldName":"corrected_receipts","displayName":"Invoices","rowNumber":0}},
-              "frame":{"title":"Invoices with corrections","showTitle":true,"description":"monitoring.receipt_repairs · Distinct receipts with a verified field change.","showDescription":false}}
+            "name":"affected_receipts",
+            "queries":[{"name":"main_query","query":{"datasetName":"repair_counts","fields":[{"name":"affected","expression":"`affected`"}],"disaggregated":true}}],
+            "spec":{"version":2,"widgetType":"counter","encodings":{"value":{"fieldName":"affected","displayName":"Affected","rowNumber":0}},
+              "frame":{"title":"1 · Invoices with issues","showTitle":true,"description":"monitoring.repair_summary · Union of corrections, recoveries and non-published receipts. No double counting.","showDescription":false}}
           },
           "position":{"x":0,"y":0,"width":2,"height":2}
         },
         {
           "widget":{
-            "name":"fixed_fields",
-            "queries":[{"name":"main_query","query":{"datasetName":"repair_counts","fields":[{"name":"corrected_fields","expression":"`corrected_fields`"}],"disaggregated":true}}],
-            "spec":{"version":2,"widgetType":"counter","encodings":{"value":{"fieldName":"corrected_fields","displayName":"Fields","rowNumber":0}},
-              "frame":{"title":"Fields corrected","showTitle":true,"description":"monitoring.receipt_repairs · One invoice can have several corrected fields.","showDescription":false}}
+            "name":"fixed_receipts",
+            "queries":[{"name":"main_query","query":{"datasetName":"repair_counts","fields":[{"name":"fixed_published","expression":"`fixed_published`"}],"disaggregated":true}}],
+            "spec":{"version":2,"widgetType":"counter","encodings":{"value":{"fieldName":"fixed_published","displayName":"Invoices","rowNumber":0}},
+              "frame":{"title":"2 · Fixed and published","showTitle":true,"description":"monitoring.repair_summary · Corrected or recovered invoices verified in Gold.","showDescription":false}}
           },
           "position":{"x":2,"y":0,"width":2,"height":2}
         },
         {
           "widget":{
-            "name":"retried_receipts",
-            "queries":[{"name":"main_query","query":{"datasetName":"repair_counts","fields":[{"name":"recovered","expression":"`recovered`"}],"disaggregated":true}}],
-            "spec":{"version":2,"widgetType":"counter","encodings":{"value":{"fieldName":"recovered","displayName":"Recovered","rowNumber":0}},
-              "frame":{"title":"Extractions recovered","showTitle":true,"description":"monitoring.receipt_repairs · A successful retry does not approve an invoice.","showDescription":false}}
+            "name":"outside_gold",
+            "queries":[{"name":"main_query","query":{"datasetName":"repair_counts","fields":[{"name":"outside_gold","expression":"`outside_gold`"}],"disaggregated":true}}],
+            "spec":{"version":2,"widgetType":"counter","encodings":{"value":{"fieldName":"outside_gold","displayName":"Outside Gold","rowNumber":0}},
+              "frame":{"title":"3 · Left outside Gold","showTitle":true,"description":"monitoring.repair_summary · Includes duplicate submissions, holds and unfinished work.","showDescription":false}}
           },
           "position":{"x":4,"y":0,"width":2,"height":2}
+        },
+        {
+          "widget":{
+            "name":"remaining_receipts",
+            "queries":[{"name":"main_query","query":{"datasetName":"repair_counts","fields":[{"name":"remaining","expression":"`remaining`"}],"disaggregated":true}}],
+            "spec":{"version":2,"widgetType":"counter","encodings":{"value":{"fieldName":"remaining","displayName":"Open","rowNumber":0}},
+              "frame":{"title":"Still need action","showTitle":true,"description":"monitoring.repair_summary · Holds, retries and unaccounted receipts only. Duplicates need no manual work.","showDescription":false}}
+          },
+          "position":{"x":0,"y":2,"width":2,"height":2}
+        },
+        {
+          "widget":{
+            "name":"duplicate_skips",
+            "queries":[{"name":"main_query","query":{"datasetName":"repair_counts","fields":[{"name":"duplicate_skips","expression":"`duplicate_skips`"}],"disaggregated":true}}],
+            "spec":{"version":2,"widgetType":"counter","encodings":{"value":{"fieldName":"duplicate_skips","displayName":"Skipped","rowNumber":0}},
+              "frame":{"title":"Duplicates blocked","showTitle":true,"description":"monitoring.repair_summary · Existing accepted invoice retained.","showDescription":false}}
+          },
+          "position":{"x":0,"y":4,"width":2,"height":2}
+        },
+        {
+          "widget":{
+            "name":"review_owners",
+            "queries":[{"name":"main_query","query":{"datasetName":"owner_workload","disaggregated":true,"fields":[
+              {"name":"owner_team","expression":"`owner_team`"},{"name":"open_items","expression":"`open_items`"}
+            ]}}],
+            "spec":{"version":3,"widgetType":"bar","encodings":{
+              "x":{"fieldName":"open_items","displayName":"Open invoices","scale":{"type":"quantitative"},"axis":{"hideTitle":true}},
+              "y":{"fieldName":"owner_team","scale":{"type":"categorical","sort":{"by":"x-reversed"}},"axis":{"hideTitle":true}},
+              "label":{"show":true}},"mark":{"colors":["#117D76"]},
+              "frame":{"title":"Who owns the remaining work?","showTitle":true,"description":"monitoring.exception_worklist · One owner per hold or pending retry.","showDescription":true}}
+          },
+          "position":{"x":2,"y":2,"width":4,"height":4}
+        },
+        {
+          "widget":{
+            "name":"issue_flow",
+            "queries":[{"name":"main_query","query":{"datasetName":"repair_batches","disaggregated":true,"fields":[
+              {"name":"batch_id","expression":"`batch_id`"},{"name":"received","expression":"`received`"},
+              {"name":"affected","expression":"`affected`"},{"name":"fixed_published","expression":"`fixed_published`"},
+              {"name":"outside_gold","expression":"`outside_gold`"},{"name":"duplicate_skips","expression":"`duplicate_skips`"},
+              {"name":"remaining","expression":"`remaining`"},{"name":"published","expression":"`published`"},
+              {"name":"verdict","expression":"`verdict`"},{"name":"corrected_fields","expression":"`corrected_fields`"},
+              {"name":"recovered","expression":"`recovered`"}
+            ]}}],
+            "spec":{"version":2,"widgetType":"table","encodings":{"columns":[
+              {"fieldName":"batch_id","displayName":"Batch"},{"fieldName":"received","displayName":"Received"},
+              {"fieldName":"affected","displayName":"Had issues"},{"fieldName":"fixed_published","displayName":"Fixed to Gold"},
+              {"fieldName":"outside_gold","displayName":"Outside Gold"},{"fieldName":"duplicate_skips","displayName":"Duplicates"},
+              {"fieldName":"remaining","displayName":"Still open"},{"fieldName":"published","displayName":"Gold total"},
+              {"fieldName":"verdict","displayName":"Reconciliation"},{"fieldName":"corrected_fields","displayName":"Fields fixed"},
+              {"fieldName":"recovered","displayName":"Retries recovered"}
+            ]},"frame":{"title":"Before and after by batch","showTitle":true,"description":"Issues = fixed to Gold + duplicates + still open. Each receipt counts once, even after a retry. Source: monitoring.repair_summary and gold.batch_certification.","showDescription":true}}
+          },
+          "position":{"x":0,"y":6,"width":6,"height":4}
         },
         {
           "widget":{
@@ -407,7 +480,7 @@
               {"fieldName":"proof","displayName":"Original invoice excerpt"},{"fieldName":"invoice_id","displayName":"Invoice"},{"fieldName":"batch_id","displayName":"Batch"}
             ]},"frame":{"title":"What Silver corrected","showTitle":true,"description":"Only values found in the original invoice are accepted. Bronze and the AI response stay unchanged. Source: monitoring.receipt_repairs.","showDescription":true}}
           },
-          "position":{"x":0,"y":2,"width":6,"height":7}
+          "position":{"x":0,"y":10,"width":6,"height":7}
         },
         {
           "widget":{
@@ -423,7 +496,7 @@
               {"fieldName":"proof","displayName":"Business checks"},{"fieldName":"resolution","displayName":"Recovery"},{"fieldName":"extraction_run_id","displayName":"Retry run"}
             ]},"frame":{"title":"What the retry resolved","showTitle":true,"description":"A retry recovers missing extraction data. It does not override a business hold. Source: monitoring.receipt_repairs.","showDescription":true}}
           },
-          "position":{"x":0,"y":9,"width":6,"height":3}
+          "position":{"x":0,"y":17,"width":6,"height":3}
         },
         {
           "widget":{
@@ -431,17 +504,21 @@
             "queries":[{"name":"main_query","query":{"datasetName":"blocked_rows","disaggregated":true,"fields":[
               {"name":"source_id","expression":"`source_id`"},{"name":"outcome","expression":"`outcome`"},
               {"name":"evidence","expression":"`evidence`"},{"name":"next_step","expression":"`next_step`"},
+              {"name":"owner_team","expression":"`owner_team`"},{"name":"priority_score","expression":"`priority_score`"},
+              {"name":"due_ist","expression":"`due_ist`"},{"name":"past_due","expression":"`past_due`"},
               {"name":"last_simulation","expression":"`last_simulation`"},{"name":"reason","expression":"`reason`"},
               {"name":"explanation","expression":"`explanation`"},{"name":"invoice_id","expression":"`invoice_id`"}
             ]}}],
             "spec":{"version":2,"widgetType":"table","encodings":{"columns":[
               {"fieldName":"source_id","displayName":"Receipt"},{"fieldName":"outcome","displayName":"Outcome"},
+              {"fieldName":"owner_team","displayName":"Owner"},{"fieldName":"priority_score","displayName":"Priority"},
               {"fieldName":"evidence","displayName":"Evidence"},{"fieldName":"next_step","displayName":"Required next step"},
+              {"fieldName":"due_ist","displayName":"Due (IST)"},{"fieldName":"past_due","displayName":"Overdue"},
               {"fieldName":"last_simulation","displayName":"Simulation only"},{"fieldName":"reason","displayName":"Failed checks"},
               {"fieldName":"explanation","displayName":"AI explanation"},{"fieldName":"invoice_id","displayName":"Invoice"}
             ]},"frame":{"title":"What was kept out of Gold","showTitle":true,"description":"Invalid totals are never guessed. Simulated reviews are audit entries, not releases. Source: monitoring.invoice_operations and incident_review.","showDescription":true}}
           },
-          "position":{"x":0,"y":12,"width":6,"height":7}
+          "position":{"x":0,"y":20,"width":6,"height":7}
         }
       ]
     },
