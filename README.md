@@ -2,6 +2,8 @@
 
 **Measured result:** Of 600 invoices, 21 had an issue. Silver corrected 12 fields across 11 invoices that reached Gold. Two duplicate submissions were blocked, leaving **8 invoices for review** and INR 80,000 excess under review. [See the measured checkpoints and demo walkthrough](./docs/evidence/test-evidence-2026-12-19.md).
 
+**Recording the demo:** [9:30 narration and screen cues](./docs/demo-video-script-2026-12-19.md) · [Dashboard screenshots and expanded invoice explanation](./docs/evidence/dashboard-2026-12-19/).
+
 The [organisers' brief](./docs/REQUIREMENTS.md) defines the requirements. The [CivicGuard AI plan](./docs/PLAN.md) covers the architecture, demo and three-hour schedule. The [data-flow diagram and folder structure](./docs/architecture-and-data-flow-2026-12-19.md) give the one-page view. The bundle includes setup, [Bronze ingestion](./notebooks/02_bronze_ingestion.sql) and a separate [Silver and Gold job](#run-silver-and-gold) for the [synthetic dataset](./dataset/).
 
 **How we approached it (FDE view):** Each open exception has one owner, a next action, deadline and priority. Each batch has a reconciliation verdict. See [FDE discovery and rollout](./docs/fde-discovery-and-rollout-2026-12-19.md).
