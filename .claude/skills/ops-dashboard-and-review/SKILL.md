@@ -5,7 +5,7 @@ description: Build CivicGuard AI notebook 08_operations.sql and the Databricks S
 
 # Operations dashboard and simulated review (notebook 08)
 
-Read only from Gold, Silver and monitoring tables, never call AI functions from dashboard queries.
+Read only from Gold, Silver and monitoring tables, never call AI functions from dashboard queries. Put the per-run KPIs in the view `gold.business_metrics` (received, published, held, duplicate, retry_pending, unaccounted, quality %, excess under review) so the dashboard and 09 read the same numbers.
 
 ## Dashboard (Databricks AI/BI dashboard on the `krishna_bhandari` warehouse)
 
@@ -53,20 +53,23 @@ Use a named parameter (`:source_id`, default `DOC-041`); Databricks SQL notebook
 CREATE TABLE IF NOT EXISTS krishna_bhandari.monitoring.approval_history (
   action_id STRING, actor STRING, action_at TIMESTAMP, run_id STRING, source_id STRING,
   action STRING,              -- SIMULATE_HOLD / SIMULATE_REPROCESS_REQUEST
-  reason STRING, simulation_status STRING);   -- always SIMULATED
+  reason STRING, projected_affected_rows BIGINT,
+  dry_run BOOLEAN);           -- always true: nothing is executed
 
 INSERT INTO krishna_bhandari.monitoring.approval_history
 SELECT uuid(), current_user(), current_timestamp(), v.run_id, :source_id,
-       :action, :reason, 'SIMULATED'
+       :action, :reason,
+       1,                     -- projected: this one receipt would be re-held / re-queued
+       true
 FROM krishna_bhandari.silver.validated_invoices v
 WHERE v.source_id = :source_id AND :action IN ('SIMULATE_HOLD', 'SIMULATE_REPROCESS_REQUEST');
 ```
 
-Append-only. **Never** change source data, publish a held invoice or initiate payment from this notebook. Use parameter markers only; never build SQL by string concatenation.
+Then show that only this audit row was added (counts of Bronze, Gold and quarantine unchanged). Append-only. **Never** change source data, publish a held invoice or initiate payment from this notebook. Use parameter markers only; never build SQL by string concatenation.
 
 ## Demo checklist
 
-- [ ] After clean: dashboard shows 40 published, 0 held, 0 unaccounted, INR 0 excess.
-- [ ] After fault: 40 / 8 held / 2 duplicates / 0 unaccounted / INR 80,000.
+- [ ] After clean: 300 received, 300 published, 0 held, 0 unaccounted, INR 0 excess, 100% quality.
+- [ ] After fault: 600 received, 590 published, 8 held, 2 duplicates, 2 amount anomalies, 0 unaccounted, INR 80,000, 98.33% quality.
 - [ ] Open DOC-041 in the notebook: raw texts, verbatim total, rules, z = 109.27, AI explanation, record SIMULATE_HOLD.
 - [ ] Replay fault: KPIs unchanged; one new run row; approval history unchanged except your action.

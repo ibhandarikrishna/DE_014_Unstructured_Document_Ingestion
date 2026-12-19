@@ -64,7 +64,7 @@ FROM read_files('/Volumes/krishna_bhandari/bronze/landing/work_orders_*.jsonl', 
 WHERE get_json_object(value, '$.batch_id') = :batch_id;
 ```
 
-Only `document_text` ever goes to AI; the other invoice columns are receipt metadata. If you use the `01_generate_dataset.sql` landing tables instead, redefine only these two views. Optionally add `source_file` to both Bronze tables for file-level lineage.
+Only `document_text` ever goes to AI; the other invoice columns are receipt metadata. Optionally add `source_file` to both Bronze tables for file-level lineage.
 
 ## Replay-safe MERGE
 
@@ -100,12 +100,12 @@ FROM incoming i JOIN krishna_bhandari.bronze.raw_documents r
   ON r.feed='invoice' AND r.source_id = i.source_id AND r.payload_hash = i.h;
 ```
 
-Insert a `SUCCEEDED` row with those counts (or `FAILED` with `error_category='TECHNICAL'`). Do the same for work orders.
+Close the same `RUNNING` row with `SUCCEEDED` and counts across both feeds, or `FAILED` with an error category and message. Report cumulative receipts separately by feed.
 
 **Resume rule:** later stages select work with anti-joins on their own output tables, not on "rows new in this run". A receipt that already exists in Bronze but never finished extraction or validation still gets processed.
 
 ## Checks
 
 - [ ] Re-run the same batch: `rows_new = 0`, Bronze counts unchanged, one extra run row.
-- [ ] Bronze has invoice 30/40/50 cumulative after history/clean/fault, same for work orders.
+- [ ] Bronze has 200/300/600 cumulative invoices after history/clean/fault, same for work orders.
 - [ ] Invalid inputs (missing total, `9O,OOO`, `sanctioned_amount`) are present in Bronze unchanged.

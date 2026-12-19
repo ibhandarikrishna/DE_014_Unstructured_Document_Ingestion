@@ -1,0 +1,71 @@
+{
+  "datasets": [
+    {
+      "name": "catalog_readiness",
+      "displayName": "CivicGuard catalog readiness",
+      "queryLines": [
+        "WITH required(layer, purpose) AS (VALUES\n",
+        "  ('bronze', 'Original invoices and work orders'),\n",
+        "  ('silver', 'Validation and quarantine'),\n",
+        "  ('gold', 'Trusted invoices'),\n",
+        "  ('monitoring', 'Runs, quality and review history')\n",
+        ")\n",
+        "SELECT r.layer, r.purpose,\n",
+        "       IF(s.schema_name IS NULL, 'Not visible', 'Ready') AS schema_status,\n",
+        "       COUNT(t.table_name) AS visible_objects\n",
+        "FROM required r\n",
+        "LEFT JOIN krishna_bhandari.information_schema.schemata s ON s.schema_name = r.layer\n",
+        "LEFT JOIN krishna_bhandari.information_schema.tables t ON t.table_schema = s.schema_name\n",
+        "GROUP BY r.layer, r.purpose, s.schema_name"
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "name": "readiness",
+      "displayName": "Deployment readiness",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget": {
+            "name": "schema_inventory",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "catalog_readiness",
+                  "fields": [
+                    { "name": "layer", "expression": "`layer`" },
+                    { "name": "purpose", "expression": "`purpose`" },
+                    { "name": "schema_status", "expression": "`schema_status`" },
+                    { "name": "visible_objects", "expression": "`visible_objects`" }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 1,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  { "fieldName": "layer", "displayName": "Schema", "type": "string", "displayAs": "string" },
+                  { "fieldName": "purpose", "displayName": "Purpose", "type": "string", "displayAs": "string" },
+                  { "fieldName": "schema_status", "displayName": "Setup status", "type": "string", "displayAs": "string" },
+                  { "fieldName": "visible_objects", "displayName": "Tables and views", "type": "integer", "displayAs": "number" }
+                ]
+              },
+              "frame": {
+                "title": "CivicGuard AI | Schema readiness",
+                "showTitle": true,
+                "description": "Source: krishna_bhandari.information_schema.schemata and tables. Not visible means missing or inaccessible. Ready confirms schema visibility, not ingestion.",
+                "showDescription": true
+              }
+            }
+          },
+          "position": { "x": 0, "y": 0, "width": 6, "height": 5 }
+        }
+      ]
+    }
+  ]
+}

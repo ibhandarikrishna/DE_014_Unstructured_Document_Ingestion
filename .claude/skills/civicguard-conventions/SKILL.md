@@ -29,13 +29,18 @@ Source of truth: [PLAN.md](../../../PLAN.md) and the files in [dataset/](../../.
 ## Tables
 
 ```text
-bronze      volume landing/ (uploaded dataset files); landing_invoices, landing_work_orders (optional, from 01)
+bronze      volume `landing`  (the four uploaded input files, unchanged)
             raw_documents, raw_work_orders          (append-only raw evidence)
 silver      extracted_invoices, work_orders, validated_invoices, quarantine_records
-gold        trusted_invoices
-monitoring  pipeline_runs, data_quality_logs, invoice_risk_scores, anomaly_baseline,
-            ai_incident_summary, approval_history, test_answer_key (read ONLY by 09)
+gold        trusted_invoices, business_metrics (view)
+monitoring  pipeline_runs, data_quality_logs, anomaly_baseline, invoice_risk_scores,
+            ai_incident_summary, approval_history
+            volume `test_only` + test_answer_key   (read ONLY by 09)
 ```
+
+## Data
+
+One fixed dataset in `dataset/`, never generated or modified: see `dataset-and-answer-key`. Totals: **600 invoices = 590 published + 8 held + 2 duplicates**, INR 80,000 excess under review; 600 work orders = 599 conforming + 1 schema exception.
 
 ## Lineage columns (every receipt-level table)
 
@@ -70,7 +75,7 @@ Precedence when several apply: `RETRY_PENDING` > `DUPLICATE` > `HELD` > `PUBLISH
 
 ## Notebook run order (`notebooks/`)
 
-`00_setup.sql` → `01_generate_dataset.sql` → `02_bronze_ingestion.sql` → `03_ai_extraction.sql` → `04_silver_validation.sql` → `05_anomaly_detection.sql` → `06_gold_publish.sql` → `07_ai_investigation.sql` → `08_operations.sql` → `09_test_evidence.sql`.
+`00_setup.sql` → 01 (manual upload to `bronze.landing`) → `02_bronze_ingestion.sql` → `03_ai_extraction.sql` → `04_silver_validation.sql` → `05_anomaly_detection.sql` → `06_gold_publish.sql` → `07_ai_investigation.sql` → `08_operations.sql` → `09_test_evidence.sql`.
 Notebooks 02 to 06 take a `:batch_id` parameter; run them for `history`, then `clean`, then `fault`.
 Each notebook starts `DECLARE OR REPLACE VARIABLE v_run_id STRING DEFAULT uuid();`. SQL session variables use a `v_` prefix so they never collide with a column such as `run_id`.
 
@@ -88,7 +93,7 @@ Each notebook starts `DECLARE OR REPLACE VARIABLE v_run_id STRING DEFAULT uuid()
 
 ## AI budget guard
 
-Smoke-test one document first. Cache extractions by (`payload_hash`, `extraction_version`) and explanations by (`source_id`, `evidence_hash`, `prompt_version`); anti-join before every AI call. Expected total: about 50 extractions + about 8 explanations.
+Smoke-test one document first. Cache extractions by (`payload_hash`, `extraction_version`) and explanations by (`source_id`, `evidence_hash`, `prompt_version`); anti-join before every AI call. The 600 receipts contain 598 distinct invoice texts. Check spend before scaling beyond the trial.
 
 ## Naming
 
@@ -98,7 +103,7 @@ Notebooks as above. Other new docs: `descriptive-name-YYYY-MM-DD.md` (org rule).
 
 | Task | Skill |
 |---|---|
-| Dataset, landing tables, answer key (01) | `synthetic-doc-generator` |
+| Dataset files, upload (01), demo IDs, answer key | `dataset-and-answer-key` |
 | Bronze receipts, run IDs, replay (02) | `bronze-ingestion` |
 | AI extraction, caching, retries (03) | `ai-document-extraction` |
 | Validation, dispositions, Gold, reconciliation (04, 06) | `silver-quality-gates` |

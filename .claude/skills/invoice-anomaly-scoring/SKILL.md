@@ -1,6 +1,6 @@
 ---
 name: invoice-anomaly-scoring
-description: Build CivicGuard AI notebook 05_anomaly_detection.sql - freeze a historical baseline (median, MAD) from the 30 validated history invoices, score new invoices with robust_z = 0.6745 * (amount - median) / MAD, flag abs(z) > 3.5 as AMOUNT_ANOMALY, record NOT_SCORED with a reason, and evaluate precision/recall on the 10 clean invoices plus 2 labelled anomalies. Use for monitoring.anomaly_baseline, monitoring.invoice_risk_scores, thresholds, score explanations or evaluation.
+description: Build CivicGuard AI notebook 05_anomaly_detection.sql - freeze a historical baseline (median, MAD) from the 200 validated history invoices, score new invoices with robust_z = 0.6745 * (amount - median) / MAD, flag abs(z) > 3.5 as AMOUNT_ANOMALY, record NOT_SCORED with a reason, and evaluate precision/recall on the 392 labelled cases (100 clean, 290 normal fault, 2 anomalies). Use for monitoring.anomaly_baseline, monitoring.invoice_risk_scores, thresholds, score explanations or evaluation.
 ---
 
 # Anomaly detection (notebook 05)
@@ -15,7 +15,7 @@ robust_z = 0.6745 * (invoice_amount - historical_median) / MAD
 flag AMOUNT_ANOMALY when abs(robust_z) > 3.5      (Iglewicz-Hoaglin modified z-score cut-off)
 ```
 
-History = six each at 8,000 / 8,500 / 9,000 / 9,500 / 10,000 → median **9,000**, MAD **500**.
+History = 200 valid invoices between 8,000 and 10,000 → median **9,000**, MAD **500**.
 
 | Amount | Approved | robust_z | Result |
 |---:|---:|---:|---|
@@ -38,7 +38,7 @@ SELECT 'streetlight_maintenance_v1' AS baseline_id, 'Electricity' AS department,
 FROM m;
 ```
 
-Show it in the notebook output: n = 30, median 9000, MAD 500. Never rebuild it from clean/fault data (that would let anomalies shift the baseline). History receipts get `score_status = 'BASELINE'`, not a score.
+Show it in the notebook output: n = 200, median 9000, MAD 500. Never rebuild it from clean/fault data (that would let anomalies shift the baseline). History receipts get `score_status = 'BASELINE'`, not a score.
 
 ## 2. Score clean / fault receipts
 
@@ -81,7 +81,7 @@ VALUES (s.source_id, s.payload_hash, s.batch_id, s.invoice_id, s.invoice_amount,
 
 ## 3. Evaluation (in 09, the only notebook that reads the answer key)
 
-Evaluate **only** the 10 clean invoices + the 2 labelled amount anomalies (`anomaly_label IS NOT NULL`), never history or other fault types:
+Evaluate **only** the 392 labelled cases (`anomaly_label IS NOT NULL`): 100 clean, 290 normal fault invoices and the 2 amount anomalies (DOC-041, DOC-042). Never history or the 8 non-amount exceptions. Report unscored labelled cases separately:
 
 ```sql
 WITH p AS (
@@ -95,4 +95,4 @@ WITH p AS (
 SELECT *, round(tp / nullif(tp + fp, 0), 2) AS precision, round(tp / nullif(tp + fn, 0), 2) AS recall FROM c;
 ```
 
-Report actual numbers plus the limitation: 12 synthetic cases, one comparable work type, so perfect scores do not prove generalisation. Show the history distribution with INV-501 and INV-502 marked as the explanatory visual.
+Report actual numbers plus the limitation: only 2 positive cases and one comparable work type, so perfect scores do not prove generalisation. Show the history distribution with INV-501 and INV-502 marked as the explanatory visual.

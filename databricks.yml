@@ -1,0 +1,36 @@
+bundle:
+  name: civicguard
+  engine: direct
+
+targets:
+  hackathon:
+    default: true
+    workspace:
+      host: https://dbc-a1adf718-02a7.cloud.databricks.com
+      root_path: /Workspace/Users/${workspace.current_user.userName}/CivicGuard_AI/${bundle.target}
+
+variables:
+  warehouse_id:
+    description: Serverless SQL warehouse for CivicGuard notebooks and AI/BI
+    default: "f7eff54c4bffb02f"
+
+sync:
+  paths:
+    - ./notebooks
+
+resources:
+  jobs:
+    civicguard_setup:
+      name: CivicGuard AI - Setup
+      tasks:
+        - task_key: setup
+          notebook_task:
+            notebook_path: ./notebooks/00_setup.sql
+            warehouse_id: ${var.warehouse_id}
+
+  dashboards:
+    civicguard_operations:
+      display_name: CivicGuard AI - Operations
+      file_path: ./dashboards/civicguard_operations.lvdash.json
+      warehouse_id: ${var.warehouse_id}
+      embed_credentials: false

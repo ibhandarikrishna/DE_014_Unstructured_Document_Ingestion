@@ -37,7 +37,7 @@ FROM c
 QUALIFY row_number() OVER (PARTITION BY work_order_id ORDER BY arrival_time DESC, ingested_at DESC) = 1;
 ```
 
-Expected after fault: 49 `CONFORMING`, 1 `SCHEMA_EXCEPTION` (WO-108: missing `approved_amount`, unexpected `sanctioned_amount`). Log it to `monitoring.data_quality_logs` with `rule_code='SCHEMA_DRIFT'` and the affected source ID. The renamed field is **not** silently mapped.
+Expected after fault: 599 `CONFORMING`, 1 `SCHEMA_EXCEPTION` (WO-108: missing `approved_amount`, unexpected `sanctioned_amount`). Log it to `monitoring.data_quality_logs` with `rule_code='SCHEMA_DRIFT'` and the affected source ID. The renamed field is **not** silently mapped.
 
 ## 04b: Invoice rules
 
@@ -54,7 +54,7 @@ CREATE TABLE IF NOT EXISTS krishna_bhandari.silver.validated_invoices (
   run_id STRING, validated_at TIMESTAMP);
 ```
 
-Rule logic (build in a CTE over the **latest** extraction attempt per (`source_id`, `payload_hash`) for the current `extraction_version`, joined to Bronze for event/arrival time and `LEFT JOIN` to `silver.work_orders` so unmatched invoices are kept):
+Rule logic (build in a CTE over the invoice receipts in Bronze joined by `payload_hash` to the **latest** extraction attempt for the current `extraction_version` (`QUALIFY row_number() OVER (PARTITION BY payload_hash ORDER BY attempt DESC) = 1`), using Bronze for event/arrival time and `LEFT JOIN` to `silver.work_orders` so unmatched invoices are kept):
 
 ```sql
 -- amount: validate format FIRST, then TRY_CAST. 'INR 9O,OOO' → NULL → INVALID_TOTAL
@@ -113,6 +113,6 @@ SELECT count(*)                                  AS received,
 FROM r LEFT JOIN v USING (source_id, payload_hash);
 ```
 
-Targets (cumulative): history 30/30/0/0, clean 40/40/0/0, fault 50 = 40 published + 8 held + 2 duplicate, excess under review INR 80,000; replay identical. Work orders reconcile separately: 50 received = 49 conforming + 1 exception.
+Targets (cumulative): history 200/200/0/0, clean 300/300/0/0, fault 600 = 590 published + 8 held + 2 duplicate, excess under review INR 80,000; replay identical. Work orders reconcile separately: 600 received = 599 conforming + 1 exception.
 
 If `unaccounted > 0` or `retry_pending > 0` at the end, the stage status is `FAILED`/`INCOMPLETE`, never `SUCCEEDED`.

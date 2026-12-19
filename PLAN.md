@@ -1,101 +1,49 @@
-# What exactly is your problem statement?
+# CivicGuard AI: Checking municipal repair bills against approved work
 
 **DE-014: Unstructured Document Ingestion – Public Services**
 
-Imagine a government department that receives thousands of documents every day:
+We are building a tool that helps a municipal finance team answer three questions: **Which bills match what the city approved? Which need a person to investigate? Did we account for every bill we received?**
 
-- Contractor invoices
-- Electricity and water bills
-- Citizen complaints
-- Maintenance reports
-- Work orders
+## What problem are we solving?
 
-These documents arrive in different formats, such as PDFs, emails, CSVs and JSON files.
+Before a streetlight repair, the city issues a **work order**. It names the contractor, describes the job and sets a spending limit. After the repair, the contractor sends an **invoice** asking for payment.
 
-Currently, employees manually read these documents, extract information, validate it and update spreadsheets.
+The two documents arrive separately. The city's system stores the approved amount in a named field. Contractors write bills in different ways: one says "total due", another says "please remit", and a third lists labour and materials before the total. A clerk has to find the right figure, look up the matching order and check whether the bill has already been submitted.
 
-This creates problems:
+Consider two bills from the **same contractor**, ABC Electricals, in our [sample data](./dataset/):
 
-- Duplicate invoices may get processed.
-- Incorrect amounts may go unnoticed.
-- Documents may arrive late.
-- Important information may be missing.
-- When a pipeline fails, nobody knows exactly what went wrong.
+| Repair | What the city approved | What the contractor billed | What finance should see |
+|---|---|---|---|
+| Lake Road | `WO-031`: up to ₹10,000 | `INV-431`: ₹8,000 | Include ₹8,000 once in the trusted report. |
+| Clock Tower | `WO-101`: up to ₹10,000 | `INV-501`: ₹90,000 | Keep the bill out of the report. Show **₹80,000 over the limit** for review. |
 
-**Your challenge is to automate this entire process using Data Engineering and AI, while ensuring that the resulting data is trustworthy.**
+Both bills have a contractor, an order number and a readable total. Simply copying the numbers into a spreadsheet would make both look complete. **The problem becomes visible only when we compare each bill with its own approval.**
 
-You are not just building a document reader or chatbot. You are building an intelligent document-processing platform.
+## How will CivicGuard resolve it?
 
-## My recommended solution
+Follow the Clock Tower bill from arrival to review:
 
-### CivicGuard AI — Intelligent Public Services Document Processing
+1. **Keep the originals.** Save the [contractor's invoice](./dataset/invoices_fault.txt) and the [city's work order](./dataset/work_orders_fault.jsonl) unchanged. A reviewer can always check what each party actually supplied.
+2. **Use AI to read the bill.** The text says "Labour: INR 30,000. Materials: INR 60,000. Total amount due: INR 90,000." AI must pick out `INV-501`, `WO-101`, ABC Electricals and the **₹90,000 total**, not either line item.
+3. **Use SQL to check the facts.** Look up `WO-101`, confirm the contractor and currency match, and compare the bill with the approved limit. The calculation is ₹90,000 − ₹10,000 = **₹80,000 excess under review**. The city does not need to rely on an AI judgement for this calculation.
+4. **Check whether the amount is unusual.** The middle amount for 200 comparable past repairs is ₹9,000. This check also catches a different case: `INV-502` is within its ₹20,000 limit, but ₹15,000 is unusually high for this work. It needs a second look, but adds nothing to the excess.
+5. **Give the reviewer a specific next step.** Show the two Clock Tower documents side by side. AI explains the discrepancy and suggests checking for an approved increase to the work order. The reviewer can record a simulated hold or request another check. The tool never authorises a payment.
 
-**From unstructured documents to trusted decisions.**
+## What changes for the team?
 
-Let's focus on **municipal contractor invoices and government work orders**.
+**Finance** gets a searchable report of bills that passed and a separate list of bills to investigate. A hold means "check the evidence", not "fraud". The ₹80,000 is an amount to investigate, not a claim of money saved.
 
-This gives us a realistic business problem with measurable financial impact.
+**Operations** can tell what to do when a bill is missing from the report. If the total is blank, request a corrected invoice. If the order is missing, check the city's order feed. If the AI service timed out, retry that bill without asking the contractor to resend it.
 
-A municipal finance team needs to know which invoices match approved work orders, which need investigation and whether any documents went missing during processing.
+**How we will prove it works:** We expect **600 invoice submissions = 590 in the report + 8 held for review + 2 repeat submissions**. That accounts for every submission after retries finish. Running the same files again must not add another bill or double the ₹80,000.
 
-**Current status:** [Schema setup](./notebooks/00_setup.sql) and the [synthetic dataset](./dataset/) are available. The pipeline and checks below are planned. Expected outcomes are acceptance targets, not measured pipeline results.
+**What exists today:** The [sample files](./dataset/) and [schema setup](./notebooks/00_setup.sql) are ready. The automated checks, dashboard and review workflow below are planned. The figures above are test targets, not live results.
 
-### Example
-
-A municipal corporation approves a streetlight repair.
-
-First, show what a normal payment request looks like. At Lake Road, `INV-431` claims ₹8,000 against ₹10,000 approved on `WO-031`. It should appear once in Gold.
-
-Now look at the two documents for the Clock Tower repair.
-
-**Source 1 — Government work order (JSON)**
-
-Business fields from [work_orders_fault.jsonl](./dataset/work_orders_fault.jsonl):
-
-```json
-{
-  "work_order_id": "WO-101",
-  "department": "Electricity",
-  "site": "Clock Tower",
-  "approved_amount": 10000,
-  "contractor": "ABC Electricals",
-  "currency": "INR",
-  "status": "APPROVED"
-}
-```
-
-**Source 2 — Contractor invoice (unstructured document)**
-
-Invoice text from [invoices_fault.txt](./dataset/invoices_fault.txt), split into lines for readability:
-
-> ABC Electricals - Invoice reference: INV-501 dated 18 December 2026.\
-> Clock Tower streetlight maintenance completed against work order WO-101.\
-> Labour: INR 30,000. Materials: INR 60,000.\
-> **Total amount due: INR 90,000.** Payment terms: 30 days.
-
-Notice the problem?
-
-The government approved ₹10,000, but the contractor submitted an invoice for ₹90,000.
-
-Our platform should automatically:
-
-1. Read the invoice using AI.
-2. Extract the relevant information.
-3. Find the corresponding work order.
-4. Detect the ₹80,000 discrepancy.
-5. Hold the invoice for investigation.
-6. Explain the issue using AI.
-7. Allow an authorised person to review it.
-
-That's our core demonstration.
-
-AI must extract the **total**, not either line item. SQL calculates ₹90,000 - ₹10,000 = **₹80,000 excess under review**. Show the reviewer both documents, record a simulated action and replay the batch. The excess must still be ₹80,000.
-
-**Assumptions:** One invoice per approved work order, INR only, no instalments. The sample covers comparable streetlight maintenance jobs in the Electricity department. The discrepancy is not proof of fraud or money saved.
+**Scope:** One invoice per approved work order, INR only, no instalments. The synthetic examples cover streetlight maintenance in the Electricity department.
 
 ## How will we build it?
 
-We will follow the **Medallion Lakehouse Architecture** in Databricks.
+In Databricks, we will keep three versions of the information: **Bronze** is what we received, **Silver** is what we read and checked, and **Gold** is what finance can use for reporting. We keep held bills separately for investigation.
 
 ```text
    Invoice Documents         Work Orders
@@ -200,18 +148,7 @@ A missing total needs a corrected document. A missing order needs the other feed
 
 ## Where exactly will we leverage AI?
 
-This is where we can differentiate our solution.
-
-| AI capability | Purpose | Databricks technology |
-|---|---|---|
-| Document parsing | Read PDF documents | `ai_parse_document()` |
-| Information extraction | Extract invoice fields | `ai_extract()` |
-| Classification | Identify document type | `ai_classify()` |
-| Anomaly detection | Identify unusual invoice amounts | Statistical SQL |
-| Incident explanation | Explain failures in business language | `ai_query()` |
-| Action recommendation | Suggest corrective actions | Claude Haiku 5.5 |
-
-We will prioritise extraction, anomaly detection and incident explanation. The remaining capabilities can be added if time permits.
+AI has two jobs: read invoices written in different styles and explain why a bill needs attention. SQL reads the structured work orders, checks the amounts and calculates the statistical score.
 
 - **Extraction:** Smoke-test [ai_extract](https://docs.databricks.com/aws/en/sql/language-manual/functions/ai_extract) on one itemised invoice. Request invoice ID, work order ID, contractor, invoice date, currency and the verbatim total. If version 2.1 is supported, enable citations and confidence scores and show the source span for the total. Inspect errors and missing fields explicitly.
 - **Cost control:** Start with one document and use `LIMIT 3` for development. Check observed spend before scaling to 600 receipts. Skip successful extractions by `(payload_hash, extraction_version)` and existing explanations by `(source_id, evidence_hash, prompt_version)` before calling AI. Dashboard refreshes read saved results.
