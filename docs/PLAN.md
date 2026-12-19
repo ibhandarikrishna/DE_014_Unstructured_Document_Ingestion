@@ -10,7 +10,7 @@ Before a streetlight repair, the city issues a **work order**. It names the cont
 
 The two documents arrive separately. The city's system stores the approved amount in a named field. Contractors write bills in different ways: one says "total due", another says "please remit", and a third lists labour and materials before the total. A clerk has to find the right figure, look up the matching order and check whether the bill has already been submitted.
 
-Consider two bills from the **same contractor**, ABC Electricals, in our [sample data](./dataset/):
+Consider two bills from the **same contractor**, ABC Electricals, in our [sample data](../dataset/):
 
 | Repair | What the city approved | What the contractor billed | What finance should see |
 |---|---|---|---|
@@ -23,7 +23,7 @@ Both bills have a contractor, an order number and a readable total. Simply copyi
 
 Follow the Clock Tower bill from arrival to review:
 
-1. **Keep the originals.** Save the [contractor's invoice](./dataset/invoices_fault.txt) and the [city's work order](./dataset/work_orders_fault.jsonl) unchanged. A reviewer can always check what each party actually supplied.
+1. **Keep the originals.** Save the [contractor's invoice](../dataset/inputs/invoices_fault.txt) and the [city's work order](../dataset/inputs/work_orders_fault.jsonl) unchanged. A reviewer can always check what each party actually supplied.
 2. **Use AI to read the bill.** The text says "Labour: INR 30,000. Materials: INR 60,000. Total amount due: INR 90,000." AI must pick out `INV-501`, `WO-101`, ABC Electricals and the **₹90,000 total**, not either line item.
 3. **Use SQL to check the facts.** Look up `WO-101`, confirm the contractor and currency match, and compare the bill with the approved limit. The calculation is ₹90,000 − ₹10,000 = **₹80,000 excess under review**. The city does not need to rely on an AI judgement for this calculation.
 4. **Check whether the amount is unusual.** The middle amount for 200 comparable past repairs is ₹9,000. This check also catches a different case: `INV-502` is within its ₹20,000 limit, but ₹15,000 is unusually high for this work. It needs a second look, but adds nothing to the excess.
@@ -37,7 +37,7 @@ Follow the Clock Tower bill from arrival to review:
 
 **How we will prove it works:** We expect **600 invoice submissions = 590 in the report + 8 held for review + 2 repeat submissions**. That accounts for every submission after retries finish. Running the same files again must not add another bill or double the ₹80,000.
 
-**What exists today:** The [sample files](./dataset/) and [schema setup](./notebooks/00_setup.sql) are ready. The automated checks, dashboard and review workflow below are planned. The figures above are test targets, not live results.
+**What exists today:** The [sample files](../dataset/) and [schema setup](../notebooks/00_setup.sql) are ready. The automated checks, dashboard and review workflow below are planned. The figures above are test targets, not live results.
 
 **Scope:** One invoice per approved work order, INR only, no instalments. The synthetic examples cover streetlight maintenance in the Electricity department.
 
@@ -83,7 +83,7 @@ In Databricks, we will keep three versions of the information: **Bronze** is wha
 
 ### Use the supplied dataset
 
-Follow the [sample dataset instructions](./README.md#sample-dataset). The initial file pair contains the `history` and `clean` batches. Upload the separate `fault` pair only after the clean run. Reuse the same files and source IDs for replay tests.
+Follow the [Bronze job instructions](../README.md#run-bronze-ingestion). The bundle deploys the four inputs to the workspace. The job stages the initial file pair for `history` and `clean`, and the separate `fault` pair only when run for `fault`. Reuse the same files and source IDs for replay tests.
 
 The invoice text includes itemised bills, emails and payment requests. Each receipt carries `source_id`, `batch_id`, `event_time` and `arrival_time`. Extract invoice fields only from `document_text`. Parse work orders with SQL, not AI.
 
@@ -94,7 +94,7 @@ The invoice text includes itemised bills, emails and payment requests. Each rece
 | `fault` | 300 | 300 | Mix 290 valid invoices with 8 holds and 2 duplicates after the clean run |
 | **Total** | **600** | **600** | Reconcile the two feeds separately |
 
-The [answer key](./dataset/expected_results.csv) has one row per invoice receipt: expected fields, disposition, rule codes and anomaly label where applicable. Only the test notebook may read it. Never use labels in prompts, validation, scoring or publication decisions.
+The [answer key](../dataset/answer_key/expected_results.csv) has one row per invoice receipt: expected fields, disposition, rule codes and anomaly label where applicable. Only the test notebook may read it. Never use labels in prompts, validation, scoring or publication decisions.
 
 ### Bronze — Store everything
 
@@ -321,14 +321,14 @@ krishna_bhandari
 
 Everything will remain inside your assigned catalog.
 
-Keep risk scores in `monitoring` because they cover held invoices as well as trusted ones. The [setup notebook](./notebooks/00_setup.sql) creates only the four schemas. Use three-part names such as `krishna_bhandari.gold.trusted_invoices` in SQL.
+Keep risk scores in `monitoring` because they cover held invoices as well as trusted ones. The [setup notebook](../notebooks/00_setup.sql) creates only the four schemas. Use three-part names such as `krishna_bhandari.gold.trusted_invoices` in SQL.
 
 ### Notebook run order and acceptance tests
 
 | Step | Deliverable |
 |---|---|
-| [00_setup.sql](./notebooks/00_setup.sql) | Create the four schemas if missing |
-| 01 (manual) | [Upload the initial input pair](./README.md#sample-dataset) and keep the answer key separate |
+| [00_setup.sql](../notebooks/00_setup.sql) | Create the four schemas if missing |
+| [01_stage_to_volume.py](../notebooks/01_stage_to_volume.py) | Copy the selected input pair from the bundle workspace folder to the managed landing volume |
 | `02_bronze_ingestion.sql` | Ingest the selected batch and track new versus replayed receipts |
 | `03_ai_extraction.sql` | Extract fields once per distinct payload and save evidence |
 | `04_silver_validation.sql` | Validate, deduplicate, match orders and record failures |
@@ -338,7 +338,7 @@ Keep risk scores in `monitoring` because they cover held invoices as well as tru
 | `08_operations.sql` | Supply dashboard queries and the simulated review workflow |
 | `09_test_evidence.sql` | Compare actual outcomes with labels, evaluate scores and verify replay safety |
 
-Run setup once. Run notebooks 02–06 for `history`, then `clean`. Trace `INV-431` to Gold before uploading the fault files and running 02–06 for `fault`. Inspect `INV-501` in 07–08, record a simulated action, replay `fault` and run 09. Save actual query results for the submission.
+Run setup once. Run the Bronze job (01–02) then 03–06 for `history`, then `clean`. Trace `INV-431` to Gold before repeating for `fault`. Inspect `INV-501` in 07–08, record a simulated action, replay `fault` and run 09. Save actual query results for the submission.
 
 | Checkpoint | Cumulative invoice receipts | In Gold | Held | Duplicates | Excess under review |
 |---|---:|---:|---:|---:|---:|
@@ -358,7 +358,7 @@ Reconcile `received = published + held + duplicate + retry_pending` by distinct 
 
 | Elapsed time | Activity |
 |---|---|
-| 0–20 min | Set up schemas, upload the initial files and test AI on one document |
+| 0–20 min | Set up schemas, run the Bronze job for history and test AI on one document |
 | 20–45 min | Ingest Bronze and verify incremental tracking |
 | 45–75 min | Extract fields, validate Silver and check exception reasons |
 | 75–95 min | Establish the baseline, publish Gold, reconcile the clean run and test replay |
@@ -370,7 +370,7 @@ Reconcile `received = published + held + duplicate + retry_pending` by distinct 
 ### Submission checklist
 
 - [ ] Export runnable notebooks and the dashboard definition before workspace access ends.
-- [ ] Include the [five dataset files](./dataset/), architecture diagram and [README](./README.md) with setup, dependencies and run order.
+- [ ] Include the [five dataset files](../dataset/), architecture diagram and [README](../README.md) with setup, dependencies and run order.
 - [ ] Save actual reconciliation results, extraction accuracy, anomaly evaluation, retry logs and the simulated review audit entry.
 - [ ] Record a short demo: `INV-431` in Gold → inject `INV-501` → inspect evidence → simulate review → replay and reconcile.
 - [ ] Prepare a concise deck covering the problem, approach, architecture, results and limitations.

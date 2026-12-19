@@ -5,7 +5,7 @@ description: Project-wide rules for the CivicGuard AI hackathon (DE-014, unstruc
 
 # CivicGuard AI conventions
 
-Source of truth: [PLAN.md](../../../PLAN.md) and the files in [dataset/](../../../dataset/). If this skill and PLAN.md disagree, PLAN.md wins; then fix this skill.
+Source of truth: [docs/PLAN.md](../../../docs/PLAN.md) and the files in [dataset/](../../../dataset/). If this skill and PLAN.md disagree, PLAN.md wins; then fix this skill.
 
 ## Story and scope
 
@@ -40,7 +40,7 @@ monitoring  pipeline_runs, data_quality_logs, anomaly_baseline, invoice_risk_sco
 
 ## Data
 
-One fixed dataset in `dataset/`, never generated or modified: see `dataset-and-answer-key`. Totals: **600 invoices = 590 published + 8 held + 2 duplicates**, INR 80,000 excess under review; 600 work orders = 599 conforming + 1 schema exception.
+One fixed dataset: inputs in `dataset/inputs/`, test-only answer key in `dataset/answer_key/`; never generated or modified: see `dataset-and-answer-key`. Totals: **600 invoices = 590 published + 8 held + 2 duplicates**, INR 80,000 excess under review; 600 work orders = 599 conforming + 1 schema exception.
 
 ## Lineage columns (every receipt-level table)
 
@@ -57,7 +57,7 @@ One fixed dataset in `dataset/`, never generated or modified: see `dataset-and-a
 
 Precedence when several apply: `RETRY_PENDING` > `DUPLICATE` > `HELD` > `PUBLISHED`. **Record every failed rule**, but assign one disposition.
 
-## Rule codes (match `dataset/expected_results.csv`)
+## Rule codes (match `dataset/answer_key/expected_results.csv`)
 
 | Code | Category | Fires when |
 |---|---|---|
@@ -75,7 +75,8 @@ Precedence when several apply: `RETRY_PENDING` > `DUPLICATE` > `HELD` > `PUBLISH
 
 ## Notebook run order (`notebooks/`)
 
-`00_setup.sql` → 01 (manual upload to `bronze.landing`) → `02_bronze_ingestion.sql` → `03_ai_extraction.sql` → `04_silver_validation.sql` → `05_anomaly_detection.sql` → `06_gold_publish.sql` → `07_ai_investigation.sql` → `08_operations.sql` → `09_test_evidence.sql`.
+`00_setup.sql` → `01_stage_to_volume.py` → `02_bronze_ingestion.sql` → `03_ai_extraction.sql` → `04_silver_validation.sql` → `05_anomaly_detection.sql` → `06_gold_publish.sql` → `07_ai_investigation.sql` → `08_operations.sql` → `09_test_evidence.sql`.
+The `civicguard_bronze` bundle job runs 01 and 02 with the same `batch_id`.
 Notebooks 02 to 06 take a `:batch_id` parameter; run them for `history`, then `clean`, then `fault`.
 Each notebook starts `DECLARE OR REPLACE VARIABLE v_run_id STRING DEFAULT uuid();`. SQL session variables use a `v_` prefix so they never collide with a column such as `run_id`.
 

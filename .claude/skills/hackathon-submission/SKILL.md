@@ -9,9 +9,9 @@ Required: runnable notebooks, the five `dataset/` files, README (setup, dependen
 
 ## Run order (README must state it)
 
-1. `00_setup.sql` once (four schemas); create the `bronze.landing` volume in Catalog Explorer.
-2. Upload the initial pair to `bronze.landing`; run 02 to 06 for `history`, then `clean`. Trace `INV-431` (DOC-031) to Gold.
-3. Upload the fault pair; run 02 to 06 for `fault` with `v_simulate_failure = 'DOC-042'` in 03, then rerun 03 to 06 with it reset (retry proof).
+1. Run `civicguard_setup` once (four schemas).
+2. Run `civicguard_bronze` (01 and 02), then 03 to 06 for `history`, then `clean`. Trace `INV-431` (DOC-031) to Gold.
+3. Repeat for `fault` with `v_simulate_failure = 'DOC-042'` in 03, then rerun 03 to 06 with it reset (retry proof).
 4. Run 07 and 08; inspect `INV-501` (DOC-041) and record a simulated action.
 5. Replay `fault` (02 to 07 unchanged files), then create the `monitoring.test_only` volume, upload `expected_results.csv` there and run 09.
 
@@ -42,7 +42,7 @@ Store snapshots in `monitoring.data_quality_logs` (rule `CHECKPOINT`) or saved q
 | Retry | DOC-042: attempt 1 `FAILED` → `RETRY_PENDING`; attempt 2 `OK` → HELD `AMOUNT_ANOMALY`; nothing else re-extracted |
 | Audit | simulated action has actor, time, run ID, `dry_run = true`; no data changed |
 
-Save results to `docs/test-evidence-2026-12-19.md` (tables or screenshots).
+Save results to `docs/evidence/test-evidence-2026-12-19.md` (tables or screenshots).
 
 ## Traceability walkthrough
 
@@ -59,6 +59,6 @@ INV-431 in Gold → load fault files → dashboard changes → DOC-041 evidence,
 ## Export checklist
 
 - [ ] Export notebooks (source) into `notebooks/`, dashboard JSON into `dashboards/`
-- [ ] Evidence and screenshots into `docs/`
+- [ ] Evidence and screenshots into `docs/evidence/`
 - [ ] Record the demo while access still works
 - [ ] README updated with measured results; no secrets in git; commit and push

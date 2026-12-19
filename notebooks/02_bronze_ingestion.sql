@@ -1,6 +1,6 @@
 -- Databricks notebook source
--- Run after setup and the manual upload to krishna_bhandari.bronze.landing.
--- Set the batch_id widget to history, clean or fault.
+-- The Bronze job stages both files in krishna_bhandari.bronze.landing first.
+-- Job parameter batch_id: history, clean or fault.
 CREATE TABLE IF NOT EXISTS krishna_bhandari.monitoring.pipeline_runs (
   run_id STRING, batch_id STRING, stage STRING, status STRING,
   started_at TIMESTAMP, ended_at TIMESTAMP,
@@ -67,7 +67,11 @@ BEGIN
   ) USING DELTA TBLPROPERTIES ('delta.appendOnly' = 'true');
 
   -- Snapshot both files once. Only read the work-order envelope, never rebuild the JSON.
-  CREATE OR REPLACE TEMP TABLE bronze_incoming AS
+  CREATE OR REPLACE TEMP TABLE bronze_incoming (
+    feed STRING, source_id STRING, batch_id STRING, payload_hash STRING, payload STRING,
+    event_time TIMESTAMP, arrival_time TIMESTAMP, source_file STRING, occurrence INT
+  );
+  INSERT INTO bronze_incoming
   WITH envelopes AS (
     SELECT 'invoice' AS feed, source_id, batch_id, event_time, arrival_time,
            document_text AS payload, _metadata.file_path AS source_file

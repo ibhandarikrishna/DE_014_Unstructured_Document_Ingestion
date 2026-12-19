@@ -7,15 +7,17 @@ description: The single fixed CivicGuard AI dataset in dataset/ (600 free-text i
 
 There is **one fixed dataset**. It is not generated, regenerated or edited by any notebook or script. Every run, test and demo uses these exact files.
 
-## Files (`dataset/`)
+## Files
+
+Inputs live in `dataset/inputs/` (the only folder the bundle syncs); the answer key lives in `dataset/answer_key/` and is never synced or staged.
 
 | File | Format | Rows | Batches |
 |---|---|---:|---|
-| `invoices_initial.txt` | pipe-delimited with header `source_id\|batch_id\|event_time\|arrival_time\|document_text` (CRLF) | 300 | history 200, clean 100 |
-| `work_orders_initial.jsonl` | one JSON object per line: `source_id, batch_id, event_time, arrival_time, work_order_id, department, site, contractor, approved_amount, currency, status` | 300 | history 200, clean 100 |
-| `invoices_fault.txt` | as above | 300 | fault 300 |
-| `work_orders_fault.jsonl` | as above | 300 | fault 300 |
-| `expected_results.csv` | answer key, one row per invoice receipt | 600 | all |
+| `inputs/invoices_initial.txt` | pipe-delimited with header `source_id\|batch_id\|event_time\|arrival_time\|document_text` (CRLF) | 300 | history 200, clean 100 |
+| `inputs/work_orders_initial.jsonl` | one JSON object per line: `source_id, batch_id, event_time, arrival_time, work_order_id, department, site, contractor, approved_amount, currency, status` | 300 | history 200, clean 100 |
+| `inputs/invoices_fault.txt` | as above | 300 | fault 300 |
+| `inputs/work_orders_fault.jsonl` | as above | 300 | fault 300 |
+| `answer_key/expected_results.csv` | answer key, one row per invoice receipt | 600 | all |
 
 Times are ISO 8601 with `+05:30`. IDs: invoices `DOC-nnn`, orders `ORD-nnn`. 598 distinct invoice texts: DOC-049 and DOC-050 repeat the exact text of DOC-039 and DOC-040.
 
@@ -48,16 +50,16 @@ Excess under review: **INR 80,000** (INV-501 only). Work orders: 600 received = 
 
 Retry demo: simulate a timeout on the first extraction of DOC-042 (INV-502); after retry it must be HELD for `AMOUNT_ANOMALY`, not the timeout.
 
-## Upload (manual step "01")
+## Stage to the landing volume (01)
 
-In Catalog Explorer, create the managed volume `landing` under `krishna_bhandari.bronze` (README step 01). `00_setup.sql` creates only the four schemas.
+Run `civicguard_setup` once. The `civicguard_bronze` job creates `bronze.landing` if missing, stages the selected pair from the bundle's `files/dataset/inputs` folder and runs 02.
 
-1. Catalog Explorer → `krishna_bhandari` → `bronze` → volume `landing` → upload `invoices_initial.txt` and `work_orders_initial.jsonl`.
-2. Run 02 to 06 for `history`, then `clean`.
-3. Upload `invoices_fault.txt` and `work_orders_fault.jsonl` to the same volume, then run 02 to 06 for `fault`.
+1. Run the Bronze job for `history` to stage `invoices_initial.txt` and `work_orders_initial.jsonl`, then run 03 to 06.
+2. Repeat for `clean` using the same pair.
+3. Repeat for `fault` to stage `invoices_fault.txt` and `work_orders_fault.jsonl`.
 4. Replay = rerun with the files unchanged. Never edit or re-save a file (a changed byte = a new payload version).
 
-Answer key: before running 09, create the managed volume `test_only` under `krishna_bhandari.monitoring` and upload `expected_results.csv` **only** there (`/Volumes/krishna_bhandari/monitoring/test_only/`). Only `09_test_evidence.sql` loads it (into `monitoring.test_answer_key`). It never enters the landing volume, prompts, validation, scoring or publishing.
+Answer key: before running 09, create the managed volume `test_only` under `krishna_bhandari.monitoring` and upload `dataset/answer_key/expected_results.csv` **only** there (`/Volumes/krishna_bhandari/monitoring/test_only/`). Only `09_test_evidence.sql` loads it (into `monitoring.test_answer_key`). It never enters the landing volume, prompts, validation, scoring or publishing.
 
 ## Answer-key semantics
 

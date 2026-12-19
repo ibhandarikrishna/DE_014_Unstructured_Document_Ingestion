@@ -41,7 +41,7 @@ A new `v_run_id` per attempt (prefixed so it never collides with a `run_id` colu
 
 ## Source: files uploaded to the volume (README "Sample dataset")
 
-Upload the four `dataset/` input files (never `expected_results.csv`) to the managed volume `/Volumes/krishna_bhandari/bronze/landing/`: the initial pair first, the fault pair after the clean run. Read them through two temp views so the MERGE below doesn't care where the data came from:
+The `civicguard_bronze` job runs `01_stage_to_volume.py` to stage the selected pair (never `expected_results.csv`) from the bundle's `files/dataset/inputs` folder to `/Volumes/krishna_bhandari/bronze/landing/` before 02. The following examples illustrate the two feeds:
 
 ```sql
 CREATE VOLUME IF NOT EXISTS krishna_bhandari.bronze.landing;

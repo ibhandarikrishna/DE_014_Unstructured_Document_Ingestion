@@ -33,7 +33,7 @@ FROM krishna_bhandari.bronze.raw_documents
 WHERE feed = 'invoice' AND source_id IN ('DOC-031', 'DOC-041', 'DOC-043');
 ```
 
-DOC-041 and DOC-043 are in the fault file. Run this trial right after loading the initial files using DOC-031 only, or paste their text from `dataset/invoices_fault.txt` as literals. Pass criteria: DOC-031 → INV-431, WO-031, total 8,000; DOC-041 → total `INR 90,000` (**not** a line item 30,000 / 60,000); DOC-043 → total NULL (not invented). Check AI spend after the trial and after the 200-row history batch before continuing. If the [ai_extract docs](https://docs.databricks.com/aws/en/sql/language-manual/functions/ai_extract) show version 2.1 with citations/confidence on this workspace, enable it and keep the source span for the total; check the exact signature there rather than guessing.
+DOC-041 and DOC-043 are in the fault file. Run this trial right after loading the initial files using DOC-031 only, or paste their text from `dataset/inputs/invoices_fault.txt` as literals. Pass criteria: DOC-031 → INV-431, WO-031, total 8,000; DOC-041 → total `INR 90,000` (**not** a line item 30,000 / 60,000); DOC-043 → total NULL (not invented). Check AI spend after the trial and after the 200-row history batch before continuing. If the [ai_extract docs](https://docs.databricks.com/aws/en/sql/language-manual/functions/ai_extract) show version 2.1 with citations/confidence on this workspace, enable it and keep the source span for the total; check the exact signature there rather than guessing.
 
 ## Step 2: incremental extraction for the batch
 

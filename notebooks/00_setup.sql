@@ -15,7 +15,4 @@ CREATE SCHEMA IF NOT EXISTS krishna_bhandari.monitoring;
 
 -- COMMAND ----------
 
-SELECT schema_name
-FROM krishna_bhandari.information_schema.schemata
-WHERE schema_name IN ('bronze', 'silver', 'gold', 'monitoring')
-ORDER BY schema_name;
+SHOW SCHEMAS IN krishna_bhandari LIKE 'bronze|silver|gold|monitoring';

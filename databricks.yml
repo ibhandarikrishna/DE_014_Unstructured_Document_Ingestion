@@ -17,6 +17,7 @@ variables:
 sync:
   paths:
     - ./notebooks
+    - ./dataset/inputs  # the answer key in dataset/answer_key is never synced
 
 resources:
   jobs:
@@ -26,6 +27,25 @@ resources:
         - task_key: setup
           notebook_task:
             notebook_path: ./notebooks/00_setup.sql
+            warehouse_id: ${var.warehouse_id}
+
+    civicguard_bronze:
+      name: CivicGuard AI - Bronze ingestion
+      max_concurrent_runs: 1
+      parameters:
+        - name: batch_id
+          default: history
+      tasks:
+        - task_key: stage_to_volume
+          notebook_task:
+            notebook_path: ./notebooks/01_stage_to_volume.py
+            base_parameters:
+              dataset_dir: ${workspace.file_path}/dataset/inputs
+        - task_key: ingest_bronze
+          depends_on:
+            - task_key: stage_to_volume
+          notebook_task:
+            notebook_path: ./notebooks/02_bronze_ingestion.sql
             warehouse_id: ${var.warehouse_id}
 
   dashboards:

@@ -2,7 +2,7 @@
 
 **Proposed demo:** Match a municipal contractor's free-text invoice to a JSON work order. If an invoice claims INR 90,000 against an approved INR 10,000, hold it for review and show the original documents and the INR 80,000 difference.
 
-The [organisers' brief](./REQUIREMENTS.md) defines the requirements. The [CivicGuard AI plan](./PLAN.md) covers the architecture, demo and three-hour schedule. Schema setup and [Bronze ingestion](./notebooks/02_bronze_ingestion.sql) are ready for the [synthetic dataset](./dataset/). Silver and Gold are planned.
+The [organisers' brief](./docs/REQUIREMENTS.md) defines the requirements. The [CivicGuard AI plan](./docs/PLAN.md) covers the architecture, demo and three-hour schedule. Schema setup and [Bronze ingestion](./notebooks/02_bronze_ingestion.sql) are ready for the [synthetic dataset](./dataset/). Silver and Gold are planned.
 
 ## Databricks setup
 
@@ -18,7 +18,7 @@ databricks bundle deploy -p civicguard
 databricks bundle summary -p civicguard
 ```
 
-The default `hackathon` target syncs [SQL notebooks](./notebooks/) to `CivicGuard_AI/hackathon/files/notebooks` in your workspace user folder and manages the setup job and [AI/BI dashboard](./dashboards/civicguard_operations.lvdash.json). Deployment does **not** run notebooks, upload the dataset, or grant dashboard access. The dashboard uses individual data permissions.
+The default `hackathon` target syncs [notebooks](./notebooks/) and the four input files to `CivicGuard_AI/hackathon/files/notebooks` and `files/dataset/inputs` under your workspace user folder. The answer key in `dataset/answer_key/` is never synced. The bundle manages the setup job, Bronze job and [AI/BI dashboard](./dashboards/civicguard_operations.lvdash.json). Deployment does **not** run jobs, write to a volume or grant dashboard access.
 
 Run [00_setup.sql](./notebooks/00_setup.sql) separately to create only missing schemas, then open the dashboard:
 
@@ -27,23 +27,23 @@ databricks bundle run civicguard_setup -p civicguard
 databricks bundle open civicguard_operations -p civicguard
 ```
 
-Check that `bronze`, `gold`, `monitoring` and `silver` are all **Ready** after refresh. The initial dashboard reads catalog metadata, not invoice results. Neither setup nor the dashboard calls AI.
+Check that setup lists `bronze`, `gold`, `monitoring` and `silver`. The initial dashboard reads catalog metadata, not invoice results. Neither setup nor the dashboard calls AI.
 
 For notebook development, use `databricks bundle sync --watch -p civicguard` to push local edits. For dashboard or job changes, rerun validation, plan and deployment. If editing the dashboard in Databricks, save any local changes first, then pull the UI version with `databricks bundle generate dashboard --resource civicguard_operations --force -p civicguard` before redeploying. This overwrites the local dashboard definition.
 
 ## Sample dataset
 
-The [dataset](./dataset/) contains four input files with **300 records each** and a 600-row test-only answer key. For step 01, create a managed volume named `landing` under `krishna_bhandari.bronze` in Catalog Explorer. Upload the inputs directly to `/Volumes/krishna_bhandari/bronze/landing/` with the original filenames in two stages:
+The [dataset](./dataset/) folder holds four input files with **300 records each** in [inputs/](./dataset/inputs/) and a 600-row test-only answer key in [answer_key/](./dataset/answer_key/). The Bronze job selects the following pairs automatically. No manual upload is needed.
 
 | Stage | Invoice text | Work orders | When to use |
 | --- | --- | --- | --- |
-| Initial | [invoices_initial.txt](./dataset/invoices_initial.txt) | [work_orders_initial.jsonl](./dataset/work_orders_initial.jsonl) | Process `history` (200 pairs) first, then `clean` (100 pairs). |
-| Fault | [invoices_fault.txt](./dataset/invoices_fault.txt) | [work_orders_fault.jsonl](./dataset/work_orders_fault.jsonl) | Add 300 receipts and 300 orders. The batch mixes 290 valid invoices with 10 exceptions. Replay the same files to test retries. |
+| Initial | [invoices_initial.txt](./dataset/inputs/invoices_initial.txt) | [work_orders_initial.jsonl](./dataset/inputs/work_orders_initial.jsonl) | Process `history` (200 pairs) first, then `clean` (100 pairs). |
+| Fault | [invoices_fault.txt](./dataset/inputs/invoices_fault.txt) | [work_orders_fault.jsonl](./dataset/inputs/work_orders_fault.jsonl) | Add 300 receipts and 300 orders. The batch mixes 290 valid invoices with 10 exceptions. Replay the same files to test retries. |
 
 - **Invoices:** One receipt per line. Use `read_files` with `format => 'csv', header => true, sep => '|'`. Send only `document_text` to AI. The other fields are receipt metadata, not extracted invoice fields.
 - **Orders:** One JSON object per line. Retain each raw line in Bronze (`format => 'text'`) before parsing it in Silver. Check against all orders received so far, not just the current batch.
 - **Time:** `event_time` and `arrival_time` use ISO 8601 with an IST offset. Measure lateness from these fields, not the upload time.
-- **Testing only:** Keep [expected_results.csv](./dataset/expected_results.csv) out of ingestion and AI prompts. Compare outputs by `source_id`. Blank amounts are unavailable or not applicable, not zero. Blank `anomaly_label` values are excluded from the scoring evaluation.
+- **Testing only:** Keep [expected_results.csv](./dataset/answer_key/expected_results.csv) out of ingestion and AI prompts. Compare outputs by `source_id`. Blank amounts are unavailable or not applicable, not zero. Blank `anomaly_label` values are excluded from the scoring evaluation.
 
 Expected after both stages: **600 receipts = 590 published + 8 held + 2 duplicates**. The INR 80,000 excess comes from `INV-501` alone. `INV-502` is unusual but within its approved amount.
 
@@ -51,7 +51,19 @@ For a small AI trial, select `DOC-031` (valid), `DOC-041` (over limit) and `DOC-
 
 ## Run Bronze ingestion
 
-Open the synced [02_bronze_ingestion.sql](./notebooks/02_bronze_ingestion.sql) notebook and select the same serverless warehouse. You need read access to the volume and permission to create and write tables in `bronze` and `monitoring`. Add a text widget named `batch_id` via **Edit > Add parameter**. After uploading the initial pair, set the widget and select **Run all** once per row below, in order. Upload the fault pair only after `clean`. No AI calls are made.
+After setup, run **CivicGuard AI - Bronze ingestion** from Jobs & Pipelines with `batch_id` (default `history`), or use the CLI. The job runs one batch at a time, without AI calls:
+
+1. [01_stage_to_volume.py](./notebooks/01_stage_to_volume.py) runs on serverless notebook compute. It creates `krishna_bhandari.bronze.landing` if needed and copies the selected pair from the deployed `files/dataset/inputs` folder to `/Volumes/krishna_bhandari/bronze/landing/`. It verifies the bytes, skips identical files and fails rather than overwriting conflicting files.
+2. Only after staging succeeds, [02_bronze_ingestion.sql](./notebooks/02_bronze_ingestion.sql) runs on the SQL warehouse. It filters by `batch_id` and merges into `krishna_bhandari.bronze.raw_documents` and `krishna_bhandari.bronze.raw_work_orders`.
+
+The job identity needs access to both compute types, the deployed files, permission to create and read/write the volume, and permission to create and write tables in `bronze` and `monitoring`.
+
+```powershell
+databricks bundle run civicguard_bronze -p civicguard --params batch_id=history
+databricks bundle run civicguard_bronze -p civicguard --params batch_id=clean
+databricks bundle run civicguard_bronze -p civicguard --params batch_id=fault
+# Repeat the last command to test replay.
+```
 
 | `batch_id` | New rows (both feeds) | Replayed rows | Cumulative invoices | Cumulative orders |
 | --- | ---: | ---: | ---: | ---: |
@@ -60,7 +72,7 @@ Open the synced [02_bronze_ingestion.sql](./notebooks/02_bronze_ingestion.sql) n
 | `fault` | 600 | 0 | 600 | 600 |
 | `fault` again | 0 | 600 | 600 | 600 |
 
-These are expected counts starting from empty tables. Each attempt adds one `bronze` row to `krishna_bhandari.monitoring.pipeline_runs`. `rows_in` counts input lines, `rows_new` counts inserts, `rows_replayed` counts repeated receipt keys and `rows_out` counts distinct input keys present in Bronze. The last cell shows cumulative counts by feed.
+These are expected counts starting from empty tables. Inspect staging failures in the job's `stage_to_volume` task. Each SQL ingestion attempt adds one `bronze` row to `krishna_bhandari.monitoring.pipeline_runs`. `rows_in` counts input lines, `rows_new` counts inserts, `rows_replayed` counts repeated receipt keys and `rows_out` counts distinct input keys present in Bronze. The last cell shows cumulative counts by feed.
 
 The insert-only merges preserve the first run ID and source file. A changed payload under the same source ID creates another version; identical invoice text under a different ID is also retained. If an attempt fails, inspect `error_message`, correct the input or dependency and rerun the same batch. Already landed rows are not rewritten.
 
@@ -75,11 +87,11 @@ The insert-only merges preserve the first run ID and source file. A changed payl
 
 For the demo, process a valid invoice first, then inject the over-limit invoice. Show the SQL rule that held it, the AI explanation and a simulated review action. Retry the batch and verify the valid invoice appears only once in Gold.
 
-Use only synthetic or approved samples and keep all data in `krishna_bhandari`. Never commit credentials. Export the submission before **3:30 PM IST on 19 December 2026**. See [what to submit](./REQUIREMENTS.md#what-to-submit).
+Use only synthetic or approved samples and keep all data in `krishna_bhandari`. Never commit credentials. Export the submission before **3:30 PM IST on 19 December 2026**. See [what to submit](./docs/REQUIREMENTS.md#what-to-submit).
 
 ## AI agent skills
 
-Project skills in [.claude/skills/](./.claude/skills/) follow the open Agent Skills format (`<name>/SKILL.md`). Both Claude Code and GitHub Copilot (VS Code agent mode, Copilot CLI, cloud agent) load them from this one folder, so there's no duplicate copy to keep in sync. [CLAUDE.md](./CLAUDE.md) and [.github/copilot-instructions.md](./.github/copilot-instructions.md) point each tool to them. [PLAN.md](./PLAN.md) remains the source of truth.
+Project skills in [.claude/skills/](./.claude/skills/) follow the open Agent Skills format (`<name>/SKILL.md`). Both Claude Code and GitHub Copilot (VS Code agent mode, Copilot CLI, cloud agent) load them from this one folder, so there's no duplicate copy to keep in sync. [CLAUDE.md](./CLAUDE.md) and [.github/copilot-instructions.md](./.github/copilot-instructions.md) point each tool to them. [PLAN.md](./docs/PLAN.md) remains the source of truth.
 
 | Skill | Use for |
 | --- | --- |
