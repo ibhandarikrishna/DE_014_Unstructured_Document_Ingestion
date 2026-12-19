@@ -1,5 +1,6 @@
 -- Databricks notebook source
--- Test only. Run after the completed fault replay. No scoring, model calls or production writes.
+-- Test only. Run after the completed fault replay. No scoring, model calls or production writes;
+-- only aggregate anomaly metrics are saved to monitoring.anomaly_evaluation for the dashboard.
 CREATE OR REPLACE VIEW krishna_bhandari.monitoring.test_answer_key AS
 SELECT source_id, batch_id, invoice_id, work_order_id, contractor, invoice_date, currency,
        nullif(total_text, '') AS total_text,
@@ -134,6 +135,21 @@ SELECT *, round(100 * correct_ids / receipts, 2) AS invoice_id_accuracy_pct,
        round(100 * correct_raw_totals / receipts, 2) AS raw_total_accuracy_pct,
        round(100 * correct_verified_totals / receipts, 2) AS verified_total_accuracy_pct
 FROM acceptance;
+
+-- COMMAND ----------
+
+-- Save only the aggregate confusion matrix so labels never leave this notebook. Saved before the
+-- assertions so the dashboard also shows a failing evaluation. A rerun with equal counts writes nothing.
+MERGE INTO krishna_bhandari.monitoring.anomaly_evaluation t
+USING (
+  SELECT b.baseline_id, CAST(3.5 AS DOUBLE) AS threshold, a.labelled, a.unscored, a.tp, a.fp, a.fn, a.tn,
+         CAST(a.precision AS DOUBLE) AS precision, CAST(a.recall AS DOUBLE) AS recall,
+         current_timestamp() AS evaluated_at, current_user() AS evaluated_by
+  FROM acceptance a CROSS JOIN krishna_bhandari.monitoring.anomaly_baseline b
+) s ON t.baseline_id = s.baseline_id AND t.threshold = s.threshold
+WHEN MATCHED AND NOT (t.labelled <=> s.labelled AND t.unscored <=> s.unscored AND t.tp <=> s.tp
+                      AND t.fp <=> s.fp AND t.fn <=> s.fn AND t.tn <=> s.tn) THEN UPDATE SET *
+WHEN NOT MATCHED THEN INSERT *;
 
 -- COMMAND ----------
 

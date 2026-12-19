@@ -77,6 +77,16 @@ CREATE TABLE IF NOT EXISTS krishna_bhandari.monitoring.approval_history (
 
 -- COMMAND ----------
 
+-- Aggregate anomaly evaluation written only by 09_test_evidence.sql. The dashboard reads these
+-- counts, never the answer key. Empty until 09 runs.
+CREATE TABLE IF NOT EXISTS krishna_bhandari.monitoring.anomaly_evaluation (
+  baseline_id STRING, threshold DOUBLE, labelled BIGINT, unscored BIGINT,
+  tp BIGINT, fp BIGINT, fn BIGINT, tn BIGINT, precision DOUBLE, recall DOUBLE,
+  evaluated_at TIMESTAMP, evaluated_by STRING
+) USING DELTA;
+
+-- COMMAND ----------
+
 CREATE OR REPLACE VIEW krishna_bhandari.monitoring.incident_review AS
 WITH latest AS (
   SELECT * FROM krishna_bhandari.monitoring.ai_incident_summary

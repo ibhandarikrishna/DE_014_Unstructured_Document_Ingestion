@@ -187,9 +187,312 @@
         "QUALIFY row_number() OVER (PARTITION BY batch_id, stage ORDER BY started_at DESC) = 1\n",
         "ORDER BY CASE batch_id WHEN 'history' THEN 1 WHEN 'clean' THEN 2 WHEN 'fault' THEN 3 ELSE 4 END, started_at"
       ]
+    },
+    {
+      "name": "exec_kpis",
+      "displayName": "Executive KPIs: health, quality, affected, impact",
+      "queryLines": [
+        "WITH latest AS (\n",
+        "  SELECT * FROM krishna_bhandari.monitoring.pipeline_runs\n",
+        "  QUALIFY row_number() OVER (PARTITION BY batch_id, stage ORDER BY started_at DESC, run_id DESC) = 1\n",
+        "), runs AS (\n",
+        "  SELECT count_if(l.status = 'SUCCEEDED') AS stages_ok, count(*) AS stages,\n",
+        "         count_if(l.status = 'FAILED') AS stages_failed\n",
+        "  FROM latest l\n",
+        "), attempts AS (\n",
+        "  SELECT count_if(f.status = 'FAILED' AND EXISTS (\n",
+        "           SELECT 1 FROM krishna_bhandari.monitoring.pipeline_runs s\n",
+        "           WHERE s.batch_id = f.batch_id AND s.stage = f.stage AND s.status = 'SUCCEEDED' AND s.started_at > f.started_at)) AS recovered_failures,\n",
+        "         count_if(f.status = 'SUCCEEDED' AND f.rows_new = 0 AND f.rows_replayed > 0) AS replays_no_change\n",
+        "  FROM krishna_bhandari.monitoring.pipeline_runs f\n",
+        "), dq AS (\n",
+        "  SELECT sum(checked_count) AS checks_run, sum(failed_count) AS check_failures\n",
+        "  FROM krishna_bhandari.monitoring.data_quality_logs\n",
+        "), outcomes AS (\n",
+        "  SELECT sum(received) AS received, sum(published_invoices) AS published, sum(held) AS held,\n",
+        "         sum(duplicates) AS duplicates, sum(retry_pending) AS retry_pending, sum(unaccounted) AS unaccounted,\n",
+        "         round(100.0 * sum(published_invoices) / nullif(sum(received), 0), 2) AS quality_pct,\n",
+        "         sum(excess_under_review_inr) AS excess_inr, sum(published_amount) AS published_inr\n",
+        "  FROM krishna_bhandari.gold.business_metrics\n",
+        "), impact AS (\n",
+        "  SELECT sum(invoice_amount) FILTER (WHERE outcome = 'HELD') AS held_inr,\n",
+        "         sum(invoice_amount) FILTER (WHERE outcome = 'DUPLICATE') AS duplicate_inr,\n",
+        "         count_if(outcome <> 'PUBLISHED') AS affected\n",
+        "  FROM krishna_bhandari.monitoring.invoice_operations\n",
+        "), certs AS (\n",
+        "  SELECT count_if(certified) AS batches_certified, count(*) AS batches FROM krishna_bhandari.gold.batch_certification\n",
+        ")\n",
+        "SELECT stages_ok, stages, stages_failed, recovered_failures, replays_no_change, checks_run, check_failures,\n",
+        "       batches_certified, batches, received, published, held, duplicates, retry_pending, unaccounted, quality_pct,\n",
+        "       affected, published + duplicates AS handled_automatically, excess_inr, published_inr, held_inr, duplicate_inr\n",
+        "FROM runs CROSS JOIN attempts CROSS JOIN dq CROSS JOIN outcomes CROSS JOIN impact CROSS JOIN certs"
+      ]
+    },
+    {
+      "name": "exec_stage_attempts",
+      "displayName": "Run attempts by stage and status",
+      "queryLines": [
+        "SELECT CASE stage WHEN 'bronze' THEN '1 · Bronze' WHEN 'extraction' THEN '2 · AI extraction'\n",
+        "                  WHEN 'validation' THEN '3 · Silver rules' WHEN 'anomaly' THEN '4 · Anomaly score'\n",
+        "                  WHEN 'publish' THEN '5 · Gold publish' WHEN 'investigation' THEN '6 · AI explanation'\n",
+        "                  ELSE concat('7 · ', stage) END AS stage,\n",
+        "       status, count(*) AS attempts\n",
+        "FROM krishna_bhandari.monitoring.pipeline_runs\n",
+        "GROUP BY ALL ORDER BY stage, status DESC"
+      ]
+    },
+    {
+      "name": "affected_records",
+      "displayName": "Affected receipts with owner and next action",
+      "queryLines": [
+        "SELECT o.source_id, o.invoice_id, o.batch_id, o.outcome,\n",
+        "       CASE WHEN o.outcome = 'DUPLICATE' THEN 'Duplicate (uniqueness)'\n",
+        "            WHEN o.outcome = 'UNACCOUNTED' THEN 'Unaccounted (pipeline)'\n",
+        "            ELSE CASE coalesce(w.issue_type, 'TECHNICAL')\n",
+        "                   WHEN 'TECHNICAL' THEN 'Technical (transient)'\n",
+        "                   WHEN 'SOURCE_DATA' THEN 'Source-data defect'\n",
+        "                   WHEN 'DEPENDENCY' THEN 'Missing / changed dependency'\n",
+        "                   WHEN 'JUDGEMENT' THEN 'Business judgement'\n",
+        "                   WHEN 'FRESHNESS' THEN 'Freshness'\n",
+        "                   ELSE w.issue_type END END AS issue_type,\n",
+        "       concat_ws(', ', o.final_rule_codes) AS rules,\n",
+        "       coalesce(w.owner_team, IF(o.outcome = 'DUPLICATE', 'Automatic', 'Platform')) AS owner_team,\n",
+        "       coalesce(w.next_action, IF(o.outcome = 'DUPLICATE', concat('Keep original ', o.duplicate_of),\n",
+        "                                  'Check the latest pipeline run')) AS next_action,\n",
+        "       o.invoice_amount, o.counted_excess AS excess_amount, w.priority_score, o.contractor\n",
+        "FROM krishna_bhandari.monitoring.invoice_operations o\n",
+        "LEFT JOIN krishna_bhandari.monitoring.exception_worklist w USING (source_id, payload_hash)\n",
+        "WHERE o.outcome <> 'PUBLISHED'\n",
+        "ORDER BY w.priority_score DESC NULLS LAST, o.source_id"
+      ]
+    },
+    {
+      "name": "affected_by_type",
+      "displayName": "Affected receipts by issue type",
+      "queryLines": [
+        "SELECT CASE WHEN o.outcome = 'DUPLICATE' THEN 'Duplicate (uniqueness)'\n",
+        "            WHEN o.outcome = 'UNACCOUNTED' THEN 'Unaccounted (pipeline)'\n",
+        "            ELSE CASE coalesce(w.issue_type, 'TECHNICAL')\n",
+        "                   WHEN 'TECHNICAL' THEN 'Technical (transient)'\n",
+        "                   WHEN 'SOURCE_DATA' THEN 'Source-data defect'\n",
+        "                   WHEN 'DEPENDENCY' THEN 'Missing / changed dependency'\n",
+        "                   WHEN 'JUDGEMENT' THEN 'Business judgement'\n",
+        "                   WHEN 'FRESHNESS' THEN 'Freshness'\n",
+        "                   ELSE w.issue_type END END AS issue_type,\n",
+        "       count(*) AS receipts\n",
+        "FROM krishna_bhandari.monitoring.invoice_operations o\n",
+        "LEFT JOIN krishna_bhandari.monitoring.exception_worklist w USING (source_id, payload_hash)\n",
+        "WHERE o.outcome <> 'PUBLISHED'\n",
+        "GROUP BY ALL ORDER BY receipts DESC, issue_type"
+      ]
+    },
+    {
+      "name": "risk_kpis",
+      "displayName": "Frozen baseline and scoring coverage",
+      "queryLines": [
+        "WITH scores AS (\n",
+        "  SELECT s.* FROM krishna_bhandari.monitoring.invoice_risk_scores s\n",
+        "  JOIN krishna_bhandari.silver.validated_invoices v\n",
+        "    ON v.source_id = s.source_id AND v.payload_hash = s.payload_hash AND v.run_id = s.validation_run_id\n",
+        ")\n",
+        "SELECT b.n AS baseline_n, b.baseline_median, b.baseline_mad, 3.5 AS threshold,\n",
+        "       concat(b.baseline_id, ' · frozen ', date_format(from_utc_timestamp(b.frozen_at, 'Asia/Kolkata'), 'dd MMM HH:mm'), ' IST') AS baseline_label,\n",
+        "       count_if(s.score_status = 'SCORED') AS scored, count_if(s.is_anomaly) AS flagged,\n",
+        "       count_if(s.score_status = 'NOT_SCORED') AS not_scored, round(max(abs(s.robust_z)), 2) AS max_abs_z\n",
+        "FROM krishna_bhandari.monitoring.anomaly_baseline b CROSS JOIN scores s\n",
+        "GROUP BY b.baseline_id, b.n, b.baseline_median, b.baseline_mad, b.frozen_at"
+      ]
+    },
+    {
+      "name": "risk_bands",
+      "displayName": "Robust z distribution by batch",
+      "queryLines": [
+        "SELECT s.batch_id,\n",
+        "       CASE WHEN s.robust_z < -3.5 THEN '1 · below -3.5 (flag)'\n",
+        "            WHEN s.robust_z < -2 THEN '2 · -3.5 to -2'\n",
+        "            WHEN s.robust_z <= 2 THEN '3 · -2 to 2 (typical)'\n",
+        "            WHEN s.robust_z <= 3.5 THEN '4 · 2 to 3.5'\n",
+        "            ELSE '5 · above 3.5 (flag)' END AS z_band,\n",
+        "       count(*) AS invoices\n",
+        "FROM krishna_bhandari.monitoring.invoice_risk_scores s\n",
+        "JOIN krishna_bhandari.silver.validated_invoices v\n",
+        "  ON v.source_id = s.source_id AND v.payload_hash = s.payload_hash AND v.run_id = s.validation_run_id\n",
+        "WHERE s.score_status = 'SCORED'\n",
+        "GROUP BY ALL ORDER BY z_band, s.batch_id"
+      ]
+    },
+    {
+      "name": "risk_top",
+      "displayName": "Highest absolute robust z scores",
+      "queryLines": [
+        "SELECT concat(s.invoice_id, ' / ', s.source_id) AS invoice, round(s.robust_z, 2) AS robust_z,\n",
+        "       IF(s.is_anomaly, 'Flagged (|z| > 3.5)', 'Within threshold') AS result\n",
+        "FROM krishna_bhandari.monitoring.invoice_risk_scores s\n",
+        "JOIN krishna_bhandari.silver.validated_invoices v\n",
+        "  ON v.source_id = s.source_id AND v.payload_hash = s.payload_hash AND v.run_id = s.validation_run_id\n",
+        "WHERE s.score_status = 'SCORED'\n",
+        "ORDER BY abs(s.robust_z) DESC, s.source_id LIMIT 10"
+      ]
+    },
+    {
+      "name": "risk_detail",
+      "displayName": "Flagged and unscored invoices with calculation",
+      "queryLines": [
+        "SELECT s.source_id, s.invoice_id, s.batch_id, s.invoice_amount, v.approved_amount, round(s.robust_z, 2) AS robust_z,\n",
+        "       s.score_status, coalesce(s.not_scored_reason, IF(s.is_anomaly, 'FLAGGED', 'NORMAL')) AS score_result,\n",
+        "       s.score_explanation, o.outcome, concat_ws(', ', o.final_rule_codes) AS rules,\n",
+        "       CASE WHEN s.score_status = 'NOT_SCORED' THEN 'No valid amount: not scored, never assumed normal'\n",
+        "            WHEN array_contains(o.final_rule_codes, 'OVER_LIMIT') THEN 'Over limit and statistically unusual'\n",
+        "            ELSE 'Unusual although within approval: only the score catches it' END AS why_it_matters\n",
+        "FROM krishna_bhandari.monitoring.invoice_risk_scores s\n",
+        "JOIN krishna_bhandari.silver.validated_invoices v\n",
+        "  ON v.source_id = s.source_id AND v.payload_hash = s.payload_hash AND v.run_id = s.validation_run_id\n",
+        "JOIN krishna_bhandari.monitoring.invoice_operations o\n",
+        "  ON o.source_id = s.source_id AND o.payload_hash = s.payload_hash\n",
+        "WHERE s.is_anomaly OR s.score_status = 'NOT_SCORED'\n",
+        "ORDER BY s.score_status DESC, abs(s.robust_z) DESC NULLS LAST, s.source_id"
+      ]
+    },
+    {
+      "name": "risk_priority",
+      "displayName": "Exception priority components",
+      "queryLines": [
+        "SELECT concat(lpad(row_number() OVER (ORDER BY w.priority_score DESC, w.source_id), 2, '0'), ' · ',\n",
+        "              w.invoice_id, ' / ', w.source_id) AS invoice, w.primary_rule, w.owner_team, w.priority_score,\n",
+        "       40 * CASE c.severity WHEN 'HIGH' THEN 1.0 WHEN 'MEDIUM' THEN 0.6 WHEN 'LOW' THEN 0.3 ELSE 1.0 END AS severity_pts,\n",
+        "       round(30 * least(abs(coalesce(w.robust_z, 0)) / 10, 1), 1) AS unusual_pts,\n",
+        "       round(20 * least(coalesce(w.excess_amount, 0) / 50000, 1), 1) AS money_pts,\n",
+        "       10 * IF(w.past_due, 1, 0) AS overdue_pts\n",
+        "FROM krishna_bhandari.monitoring.exception_worklist w\n",
+        "LEFT JOIN krishna_bhandari.monitoring.rule_catalog c ON c.rule_code = w.primary_rule\n",
+        "ORDER BY w.priority_score DESC, w.source_id"
+      ]
+    },
+    {
+      "name": "risk_eval",
+      "displayName": "Saved anomaly evaluation (from 09)",
+      "queryLines": [
+        "SELECT labelled, tp, fp, fn, tn, unscored, round(100 * precision, 1) AS precision_pct, round(100 * recall, 1) AS recall_pct,\n",
+        "       concat('Threshold ', threshold, ' · ', baseline_id, ' · evaluated ',\n",
+        "              date_format(from_utc_timestamp(evaluated_at, 'Asia/Kolkata'), 'dd MMM HH:mm'), ' IST') AS evaluation_label\n",
+        "FROM krishna_bhandari.monitoring.anomaly_evaluation\n",
+        "QUALIFY row_number() OVER (ORDER BY evaluated_at DESC) = 1"
+      ]
+    },
+    {
+      "name": "risk_confusion",
+      "displayName": "Saved confusion matrix (from 09)",
+      "queryLines": [
+        "SELECT actual, flagged, not_flagged FROM (\n",
+        "  SELECT 1 AS k, 'Labelled anomaly' AS actual, tp AS flagged, fn AS not_flagged, evaluated_at FROM krishna_bhandari.monitoring.anomaly_evaluation\n",
+        "  UNION ALL\n",
+        "  SELECT 2, 'Labelled normal', fp, tn, evaluated_at FROM krishna_bhandari.monitoring.anomaly_evaluation\n",
+        ") QUALIFY dense_rank() OVER (ORDER BY evaluated_at DESC) = 1 ORDER BY k"
+      ]
+    },
+    {
+      "name": "dq_reconciliation",
+      "displayName": "Reconciliation and certification by batch",
+      "queryLines": [
+        "WITH gold AS (SELECT batch_id, count(*) AS gold_rows FROM krishna_bhandari.gold.trusted_invoices GROUP BY batch_id),\n",
+        "     quarantine AS (SELECT batch_id, count(*) AS quarantine_rows FROM krishna_bhandari.silver.quarantine_records GROUP BY batch_id),\n",
+        "     bronze AS (SELECT batch_id, count(*) AS bronze_rows FROM krishna_bhandari.bronze.raw_documents WHERE feed = 'invoice' GROUP BY batch_id)\n",
+        "SELECT c.batch_id, b.bronze_rows, c.received, c.published, c.held, c.duplicate, c.retry_pending, c.unaccounted,\n",
+        "       concat(c.received, ' = ', c.published, ' + ', c.held, ' + ', c.duplicate, ' + ', c.retry_pending) AS equation,\n",
+        "       coalesce(g.gold_rows, 0) AS gold_rows, coalesce(q.quarantine_rows, 0) AS quarantine_rows,\n",
+        "       IF(b.bronze_rows = c.received AND c.unaccounted = 0 AND coalesce(g.gold_rows, 0) = c.published\n",
+        "          AND coalesce(q.quarantine_rows, 0) = c.held, 'Balanced', 'Investigate') AS balance,\n",
+        "       c.straight_through_pct, c.verdict\n",
+        "FROM krishna_bhandari.gold.batch_certification c\n",
+        "LEFT JOIN bronze b USING (batch_id) LEFT JOIN gold g USING (batch_id) LEFT JOIN quarantine q USING (batch_id)\n",
+        "ORDER BY CASE c.batch_id WHEN 'history' THEN 1 WHEN 'clean' THEN 2 ELSE 3 END"
+      ]
+    },
+    {
+      "name": "dq_dimensions",
+      "displayName": "Quality checks by dimension",
+      "queryLines": [
+        "WITH dims AS (\n",
+        "  SELECT * FROM VALUES\n",
+        "    ('SCHEMA_DRIFT', '1 · Schema'), ('MISSING_TOTAL', '2 · Completeness'), ('INCOMPLETE_INVOICE', '2 · Completeness'),\n",
+        "    ('INVALID_TOTAL', '3 · Validity'), ('CURRENCY_MISMATCH', '3 · Validity'),\n",
+        "    ('WORK_ORDER_NOT_FOUND', '4 · Consistency'), ('CONTRACTOR_MISMATCH', '4 · Consistency'), ('OVER_LIMIT', '4 · Consistency'),\n",
+        "    ('DUPLICATE_INVOICE', '5 · Uniqueness'), ('LATE_ARRIVAL', '6 · Freshness'), ('UNACCOUNTED', '7 · Reconciliation'),\n",
+        "    ('AMOUNT_ANOMALY', '8 · Statistical'), ('AI_EXTRACTION_FAILED', '9 · Technical')\n",
+        "  AS d(rule_code, dimension)\n",
+        ")\n",
+        "SELECT coalesce(d.dimension, '0 · Unmapped') AS dimension, concat_ws(', ', array_sort(collect_set(l.rule_code))) AS rules,\n",
+        "       sum(l.checked_count) AS checked, sum(l.failed_count) AS failed,\n",
+        "       round(100 - 100.0 * sum(l.failed_count) / nullif(sum(l.checked_count), 0), 2) AS pass_pct,\n",
+        "       size(array_distinct(flatten(collect_list(l.affected_ids)))) AS affected_receipts,\n",
+        "       concat_ws(', ', array_sort(array_distinct(flatten(collect_list(l.affected_ids))))) AS affected_ids\n",
+        "FROM krishna_bhandari.monitoring.data_quality_logs l\n",
+        "LEFT JOIN dims d USING (rule_code)\n",
+        "GROUP BY ALL ORDER BY dimension"
+      ]
+    },
+    {
+      "name": "dq_orders",
+      "displayName": "Work-order feed reconciliation",
+      "queryLines": [
+        "SELECT o.batch_id, count(*) AS received, count_if(o.schema_status = 'CONFORMING') AS conforming,\n",
+        "       count_if(o.schema_status <> 'CONFORMING') AS schema_exceptions,\n",
+        "       concat_ws('; ', collect_list(IF(o.schema_status <> 'CONFORMING',\n",
+        "         concat(o.work_order_id, ' missing ', concat_ws(', ', o.missing_keys), ', unexpected ', concat_ws(', ', o.unexpected_keys)), NULL))) AS drift_detail\n",
+        "FROM krishna_bhandari.silver.work_orders o\n",
+        "GROUP BY o.batch_id\n",
+        "ORDER BY CASE o.batch_id WHEN 'history' THEN 1 WHEN 'clean' THEN 2 ELSE 3 END"
+      ]
+    },
+    {
+      "name": "dq_freshness",
+      "displayName": "Arrival lag by batch",
+      "queryLines": [
+        "SELECT batch_id, count(*) AS invoices,\n",
+        "       round(percentile(timestampdiff(MINUTE, event_time, arrival_time) / 60.0, 0.5), 1) AS median_lag_h,\n",
+        "       round(percentile(timestampdiff(MINUTE, event_time, arrival_time) / 60.0, 0.95), 1) AS p95_lag_h,\n",
+        "       round(max(timestampdiff(MINUTE, event_time, arrival_time)) / 60.0, 1) AS max_lag_h,\n",
+        "       count_if(timestampdiff(MINUTE, event_time, arrival_time) > 24 * 60) AS over_24h\n",
+        "FROM krishna_bhandari.silver.validated_invoices\n",
+        "GROUP BY batch_id\n",
+        "ORDER BY CASE batch_id WHEN 'history' THEN 1 WHEN 'clean' THEN 2 ELSE 3 END"
+      ]
     }
   ],
   "pages": [
+    {
+      "name": "summary",
+      "displayName": "Executive summary",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {"widget": {"name": "exec_intro", "multilineTextboxSpec": {"lines": ["## CivicGuard AI: executive summary", "Pipeline health, data quality, affected records and business impact. Every number is read from saved run evidence in `krishna_bhandari`; refreshing never calls AI, changes a disposition or releases a payment."]}}, "position": {"x": 0, "y": 0, "width": 6, "height": 2}},
+        {"widget": {"name": "exec_h1", "multilineTextboxSpec": {"lines": ["### 1 · Pipeline health: did every stage finish, and did retries recover?"]}}, "position": {"x": 0, "y": 2, "width": 6, "height": 1}},
+        {"widget": {"name": "exec_stages_ok", "queries": [{"name": "main_query", "query": {"datasetName": "exec_kpis", "fields": [{"name": "stages_ok", "expression": "`stages_ok`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "counter", "encodings": {"value": {"fieldName": "stages_ok", "displayName": "Latest stage runs succeeded", "rowNumber": 0}}, "frame": {"title": "Latest stage runs succeeded", "showTitle": true, "description": "monitoring.pipeline_runs · Latest run per batch and stage that ended SUCCEEDED.", "showDescription": false}}}, "position": {"x": 0, "y": 3, "width": 2, "height": 2}},
+        {"widget": {"name": "exec_stages_failed", "queries": [{"name": "main_query", "query": {"datasetName": "exec_kpis", "fields": [{"name": "stages_failed", "expression": "`stages_failed`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "counter", "encodings": {"value": {"fieldName": "stages_failed", "displayName": "Stages failing now", "rowNumber": 0}}, "frame": {"title": "Stages failing now", "showTitle": true, "description": "monitoring.pipeline_runs · Latest run per batch and stage with status FAILED. Target 0.", "showDescription": false}}}, "position": {"x": 2, "y": 3, "width": 2, "height": 2}},
+        {"widget": {"name": "exec_recovered", "queries": [{"name": "main_query", "query": {"datasetName": "exec_kpis", "fields": [{"name": "recovered_failures", "expression": "`recovered_failures`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "counter", "encodings": {"value": {"fieldName": "recovered_failures", "displayName": "Failed attempts later recovered", "rowNumber": 0}}, "frame": {"title": "Failed attempts later recovered", "showTitle": true, "description": "monitoring.pipeline_runs · FAILED attempts followed by a SUCCEEDED run of the same batch and stage, e.g. the simulated DOC-042 AI timeout.", "showDescription": false}}}, "position": {"x": 4, "y": 3, "width": 2, "height": 2}},
+        {"widget": {"name": "exec_replays", "queries": [{"name": "main_query", "query": {"datasetName": "exec_kpis", "fields": [{"name": "replays_no_change", "expression": "`replays_no_change`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "counter", "encodings": {"value": {"fieldName": "replays_no_change", "displayName": "Replays that added no rows", "rowNumber": 0}}, "frame": {"title": "Replays that added no rows", "showTitle": true, "description": "monitoring.pipeline_runs · Successful runs with rows_new = 0 and rows_replayed > 0: idempotent reruns.", "showDescription": false}}}, "position": {"x": 0, "y": 5, "width": 2, "height": 2}},
+        {"widget": {"name": "exec_certified", "queries": [{"name": "main_query", "query": {"datasetName": "exec_kpis", "fields": [{"name": "batches_certified", "expression": "`batches_certified`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "counter", "encodings": {"value": {"fieldName": "batches_certified", "displayName": "Batches certified", "rowNumber": 0}}, "frame": {"title": "Batches certified", "showTitle": true, "description": "gold.batch_certification · Certified only with zero unaccounted receipts and zero pending retries.", "showDescription": false}}}, "position": {"x": 2, "y": 5, "width": 2, "height": 2}},
+        {"widget": {"name": "exec_unaccounted", "queries": [{"name": "main_query", "query": {"datasetName": "exec_kpis", "fields": [{"name": "unaccounted", "expression": "`unaccounted`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "counter", "encodings": {"value": {"fieldName": "unaccounted", "displayName": "Unaccounted receipts", "rowNumber": 0}}, "frame": {"title": "Unaccounted receipts", "showTitle": true, "description": "monitoring.invoice_operations · Receipts in Bronze with no matching Gold, quarantine or duplicate record. Target 0.", "showDescription": false}}}, "position": {"x": 4, "y": 5, "width": 2, "height": 2}},
+        {"widget": {"name": "exec_attempts", "queries": [{"name": "main_query", "query": {"datasetName": "exec_stage_attempts", "fields": [{"name": "stage", "expression": "`stage`"}, {"name": "attempts", "expression": "`attempts`"}, {"name": "status", "expression": "`status`"}], "disaggregated": true}}], "spec": {"version": 3, "widgetType": "bar", "encodings": {"y": {"fieldName": "stage", "scale": {"type": "categorical"}, "axis": {"hideTitle": true}}, "x": {"fieldName": "attempts", "displayName": "Attempts", "scale": {"type": "quantitative"}, "axis": {"hideTitle": true}}, "color": {"fieldName": "status", "scale": {"type": "categorical"}, "legend": {"hideTitle": true, "position": "bottom"}}, "label": {"show": true}}, "mark": {"layout": "stack", "colors": ["#117D76", "#D93B3B"]}, "format": {"numberFormat": {"formatType": "numeral", "format": "0,0"}}, "frame": {"title": "Run attempts by stage", "showTitle": true, "description": "monitoring.pipeline_runs · Every attempt is logged; failures are never reported as SUCCEEDED.", "showDescription": true}}}, "position": {"x": 0, "y": 7, "width": 6, "height": 4}},
+        {"widget": {"name": "exec_h2", "multilineTextboxSpec": {"lines": ["### 2 · Data quality: schema, completeness, validity, uniqueness, freshness, reconciliation"]}}, "position": {"x": 0, "y": 11, "width": 6, "height": 1}},
+        {"widget": {"name": "exec_quality", "queries": [{"name": "main_query", "query": {"datasetName": "exec_kpis", "fields": [{"name": "quality_pct", "expression": "`quality_pct`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "counter", "encodings": {"value": {"fieldName": "quality_pct", "displayName": "Quality pass rate (%)", "rowNumber": 0}}, "frame": {"title": "Quality pass rate (%)", "showTitle": true, "description": "gold.business_metrics · Published divided by received invoices.", "showDescription": false}, "format": {"numberFormat": {"formatType": "numeral", "format": "0.00"}}}}, "position": {"x": 0, "y": 12, "width": 2, "height": 2}},
+        {"widget": {"name": "exec_checks", "queries": [{"name": "main_query", "query": {"datasetName": "exec_kpis", "fields": [{"name": "checks_run", "expression": "`checks_run`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "counter", "encodings": {"value": {"fieldName": "checks_run", "displayName": "Record-level checks run", "rowNumber": 0}}, "frame": {"title": "Record-level checks run", "showTitle": true, "description": "monitoring.data_quality_logs · Sum of checked_count across every rule, stage and batch.", "showDescription": false}}}, "position": {"x": 2, "y": 12, "width": 2, "height": 2}},
+        {"widget": {"name": "exec_failures", "queries": [{"name": "main_query", "query": {"datasetName": "exec_kpis", "fields": [{"name": "check_failures", "expression": "`check_failures`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "counter", "encodings": {"value": {"fieldName": "check_failures", "displayName": "Check failures", "rowNumber": 0}}, "frame": {"title": "Check failures", "showTitle": true, "description": "monitoring.data_quality_logs · One receipt can fail more than one check.", "showDescription": false}}}, "position": {"x": 4, "y": 12, "width": 2, "height": 2}},
+        {"widget": {"name": "exec_dimensions", "queries": [{"name": "main_query", "query": {"datasetName": "dq_dimensions", "fields": [{"name": "dimension", "expression": "`dimension`"}, {"name": "failed", "expression": "`failed`"}], "disaggregated": true}}], "spec": {"version": 3, "widgetType": "bar", "encodings": {"y": {"fieldName": "dimension", "scale": {"type": "categorical"}, "axis": {"hideTitle": true}}, "x": {"fieldName": "failed", "displayName": "Failures", "scale": {"type": "quantitative"}, "axis": {"hideTitle": true}}, "label": {"show": true}}, "mark": {"colors": ["#E5A138"]}, "format": {"numberFormat": {"formatType": "numeral", "format": "0,0"}}, "frame": {"title": "Failures by quality dimension", "showTitle": true, "description": "monitoring.data_quality_logs · Rule codes grouped into quality dimensions. See Quality & reconciliation for pass rates and IDs.", "showDescription": true}}}, "position": {"x": 0, "y": 14, "width": 6, "height": 4}},
+        {"widget": {"name": "exec_h3", "multilineTextboxSpec": {"lines": ["### 3 · Affected records: which receipts, why, and who acts"]}}, "position": {"x": 0, "y": 18, "width": 6, "height": 1}},
+        {"widget": {"name": "exec_affected", "queries": [{"name": "main_query", "query": {"datasetName": "exec_kpis", "fields": [{"name": "affected", "expression": "`affected`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "counter", "encodings": {"value": {"fieldName": "affected", "displayName": "Receipts kept out of Gold", "rowNumber": 0}}, "frame": {"title": "Receipts kept out of Gold", "showTitle": true, "description": "monitoring.invoice_operations · Held, duplicate, retry pending or unaccounted.", "showDescription": false}}}, "position": {"x": 0, "y": 19, "width": 2, "height": 4}},
+        {"widget": {"name": "exec_by_type", "queries": [{"name": "main_query", "query": {"datasetName": "affected_by_type", "fields": [{"name": "issue_type", "expression": "`issue_type`"}, {"name": "receipts", "expression": "`receipts`"}], "disaggregated": true}}], "spec": {"version": 3, "widgetType": "bar", "encodings": {"y": {"fieldName": "issue_type", "scale": {"type": "categorical"}, "axis": {"hideTitle": true}}, "x": {"fieldName": "receipts", "displayName": "Receipts", "scale": {"type": "quantitative"}, "axis": {"hideTitle": true}}, "label": {"show": true}}, "mark": {"colors": ["#2463AD"]}, "format": {"numberFormat": {"formatType": "numeral", "format": "0,0"}}, "frame": {"title": "Affected receipts by issue type", "showTitle": true, "description": "monitoring.exception_worklist + rule_catalog · Separates technical failures, source-data defects and missing dependencies.", "showDescription": true}}}, "position": {"x": 2, "y": 19, "width": 4, "height": 4}},
+        {"widget": {"name": "exec_affected_rows", "queries": [{"name": "main_query", "query": {"datasetName": "affected_records", "fields": [{"name": "source_id", "expression": "`source_id`"}, {"name": "invoice_id", "expression": "`invoice_id`"}, {"name": "outcome", "expression": "`outcome`"}, {"name": "issue_type", "expression": "`issue_type`"}, {"name": "rules", "expression": "`rules`"}, {"name": "owner_team", "expression": "`owner_team`"}, {"name": "next_action", "expression": "`next_action`"}, {"name": "excess_amount", "expression": "`excess_amount`"}, {"name": "priority_score", "expression": "`priority_score`"}, {"name": "contractor", "expression": "`contractor`"}, {"name": "invoice_amount", "expression": "`invoice_amount`"}, {"name": "batch_id", "expression": "`batch_id`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "table", "encodings": {"columns": [{"fieldName": "source_id", "displayName": "Receipt"}, {"fieldName": "invoice_id", "displayName": "Invoice"}, {"fieldName": "outcome", "displayName": "Outcome"}, {"fieldName": "issue_type", "displayName": "Issue type"}, {"fieldName": "rules", "displayName": "Failed rules"}, {"fieldName": "owner_team", "displayName": "Owner"}, {"fieldName": "next_action", "displayName": "Next action"}, {"fieldName": "excess_amount", "displayName": "Excess (INR)"}, {"fieldName": "priority_score", "displayName": "Priority"}, {"fieldName": "contractor", "displayName": "Contractor"}, {"fieldName": "invoice_amount", "displayName": "Billed (INR)"}, {"fieldName": "batch_id", "displayName": "Batch"}]}, "frame": {"title": "Affected receipts", "showTitle": true, "description": "monitoring.invoice_operations + exception_worklist · Highest priority first. Open a receipt in 08_review.sql to inspect evidence.", "showDescription": true}}}, "position": {"x": 0, "y": 23, "width": 6, "height": 6}},
+        {"widget": {"name": "exec_h4", "multilineTextboxSpec": {"lines": ["### 4 · Business impact: what reached Gold, what is under review, and the work left"]}}, "position": {"x": 0, "y": 29, "width": 6, "height": 1}},
+        {"widget": {"name": "exec_published_inr", "queries": [{"name": "main_query", "query": {"datasetName": "exec_kpis", "fields": [{"name": "published_inr", "expression": "`published_inr`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "counter", "encodings": {"value": {"fieldName": "published_inr", "displayName": "Trusted value published (INR)", "rowNumber": 0}}, "frame": {"title": "Trusted value published (INR)", "showTitle": true, "description": "gold.business_metrics · Sum of invoice amounts in gold.trusted_invoices.", "showDescription": false}, "format": {"numberFormat": {"formatType": "numeral", "format": "0,0"}}}}, "position": {"x": 0, "y": 30, "width": 2, "height": 2}},
+        {"widget": {"name": "exec_held_inr", "queries": [{"name": "main_query", "query": {"datasetName": "exec_kpis", "fields": [{"name": "held_inr", "expression": "`held_inr`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "counter", "encodings": {"value": {"fieldName": "held_inr", "displayName": "Billed value on hold (INR)", "rowNumber": 0}}, "frame": {"title": "Billed value on hold (INR)", "showTitle": true, "description": "monitoring.invoice_operations · Readable amounts of held invoices; not paid until reviewed.", "showDescription": false}, "format": {"numberFormat": {"formatType": "numeral", "format": "0,0"}}}}, "position": {"x": 2, "y": 30, "width": 2, "height": 2}},
+        {"widget": {"name": "exec_excess_inr", "queries": [{"name": "main_query", "query": {"datasetName": "exec_kpis", "fields": [{"name": "excess_inr", "expression": "`excess_inr`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "counter", "encodings": {"value": {"fieldName": "excess_inr", "displayName": "Excess under review (INR)", "rowNumber": 0}}, "frame": {"title": "Excess under review (INR)", "showTitle": true, "description": "gold.business_metrics · Amount above approval, counted once per matched held invoice. Not fraud, not savings.", "showDescription": false}, "format": {"numberFormat": {"formatType": "numeral", "format": "0,0"}}}}, "position": {"x": 4, "y": 30, "width": 2, "height": 2}},
+        {"widget": {"name": "exec_dup_inr", "queries": [{"name": "main_query", "query": {"datasetName": "exec_kpis", "fields": [{"name": "duplicate_inr", "expression": "`duplicate_inr`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "counter", "encodings": {"value": {"fieldName": "duplicate_inr", "displayName": "Duplicate billing kept out (INR)", "rowNumber": 0}}, "frame": {"title": "Duplicate billing kept out (INR)", "showTitle": true, "description": "monitoring.invoice_operations · Resubmitted invoices recorded as DUPLICATE, never published twice.", "showDescription": false}, "format": {"numberFormat": {"formatType": "numeral", "format": "0,0"}}}}, "position": {"x": 0, "y": 32, "width": 2, "height": 2}},
+        {"widget": {"name": "exec_auto", "queries": [{"name": "main_query", "query": {"datasetName": "exec_kpis", "fields": [{"name": "handled_automatically", "expression": "`handled_automatically`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "counter", "encodings": {"value": {"fieldName": "handled_automatically", "displayName": "Decided without manual review", "rowNumber": 0}}, "frame": {"title": "Decided without manual review", "showTitle": true, "description": "gold.business_metrics · Published plus duplicates blocked, out of all received invoices.", "showDescription": false}}}, "position": {"x": 2, "y": 32, "width": 2, "height": 2}},
+        {"widget": {"name": "exec_open", "queries": [{"name": "main_query", "query": {"datasetName": "exec_kpis", "fields": [{"name": "held", "expression": "`held`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "counter", "encodings": {"value": {"fieldName": "held", "displayName": "Invoices needing a person", "rowNumber": 0}}, "frame": {"title": "Invoices needing a person", "showTitle": true, "description": "gold.business_metrics · Held receipts routed to an owner in monitoring.exception_worklist.", "showDescription": false}}}, "position": {"x": 4, "y": 32, "width": 2, "height": 2}},
+        {"widget": {"name": "exec_owner", "queries": [{"name": "main_query", "query": {"datasetName": "owner_workload", "fields": [{"name": "owner_team", "expression": "`owner_team`"}, {"name": "open_items", "expression": "`open_items`"}], "disaggregated": true}}], "spec": {"version": 3, "widgetType": "bar", "encodings": {"y": {"fieldName": "owner_team", "scale": {"type": "categorical"}, "axis": {"hideTitle": true}}, "x": {"fieldName": "open_items", "displayName": "Open items", "scale": {"type": "quantitative"}, "axis": {"hideTitle": true}}, "label": {"show": true}}, "mark": {"colors": ["#117D76"]}, "format": {"numberFormat": {"formatType": "numeral", "format": "0,0"}}, "frame": {"title": "Open work by owner", "showTitle": true, "description": "monitoring.exception_worklist · Each held or retry-pending receipt is routed to exactly one owner.", "showDescription": true}}}, "position": {"x": 0, "y": 34, "width": 6, "height": 4}}
+      ]
+    },
     {
       "name": "finance",
       "displayName": "Invoice overview",
@@ -377,6 +680,48 @@
           },
           "position":{"x":0,"y":17,"width":6,"height":6}
         }
+      ]
+    },
+    {
+      "name": "risk",
+      "displayName": "Anomaly & risk score",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {"widget": {"name": "risk_intro", "multilineTextboxSpec": {"lines": ["## How the anomaly score is produced", "`robust_z = 0.6745 × (invoice_amount − median) / MAD`. The median and MAD are frozen once from the 200 validated history invoices (streetlight maintenance, Electricity). An invoice is flagged `AMOUNT_ANOMALY` when |z| > 3.5. Missing or invalid amounts are `NOT_SCORED` with a reason, never treated as normal. SQL rules assign the disposition, the score adds a reason to review, and a person decides."]}}, "position": {"x": 0, "y": 0, "width": 6, "height": 3}},
+        {"widget": {"name": "risk_n", "queries": [{"name": "main_query", "query": {"datasetName": "risk_kpis", "fields": [{"name": "baseline_n", "expression": "`baseline_n`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "counter", "encodings": {"value": {"fieldName": "baseline_n", "displayName": "Baseline invoices", "rowNumber": 0}}, "frame": {"title": "Baseline invoices", "showTitle": true, "description": "monitoring.anomaly_baseline · Validated history invoices used to freeze the baseline.", "showDescription": false}}}, "position": {"x": 0, "y": 3, "width": 2, "height": 2}},
+        {"widget": {"name": "risk_median", "queries": [{"name": "main_query", "query": {"datasetName": "risk_kpis", "fields": [{"name": "baseline_median", "expression": "`baseline_median`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "counter", "encodings": {"value": {"fieldName": "baseline_median", "displayName": "Baseline median (INR)", "rowNumber": 0}}, "frame": {"title": "Baseline median (INR)", "showTitle": true, "description": "monitoring.anomaly_baseline · Median history amount.", "showDescription": false}, "format": {"numberFormat": {"formatType": "numeral", "format": "0,0"}}}}, "position": {"x": 2, "y": 3, "width": 2, "height": 2}},
+        {"widget": {"name": "risk_mad", "queries": [{"name": "main_query", "query": {"datasetName": "risk_kpis", "fields": [{"name": "baseline_mad", "expression": "`baseline_mad`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "counter", "encodings": {"value": {"fieldName": "baseline_mad", "displayName": "Baseline MAD (INR)", "rowNumber": 0}}, "frame": {"title": "Baseline MAD (INR)", "showTitle": true, "description": "monitoring.anomaly_baseline · Median absolute deviation from the median.", "showDescription": false}, "format": {"numberFormat": {"formatType": "numeral", "format": "0,0"}}}}, "position": {"x": 4, "y": 3, "width": 2, "height": 2}},
+        {"widget": {"name": "risk_scored", "queries": [{"name": "main_query", "query": {"datasetName": "risk_kpis", "fields": [{"name": "scored", "expression": "`scored`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "counter", "encodings": {"value": {"fieldName": "scored", "displayName": "Invoices scored", "rowNumber": 0}}, "frame": {"title": "Invoices scored", "showTitle": true, "description": "monitoring.invoice_risk_scores · Clean and fault invoices with a valid amount (current validation run).", "showDescription": false}}}, "position": {"x": 0, "y": 5, "width": 2, "height": 2}},
+        {"widget": {"name": "risk_flagged", "queries": [{"name": "main_query", "query": {"datasetName": "risk_kpis", "fields": [{"name": "flagged", "expression": "`flagged`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "counter", "encodings": {"value": {"fieldName": "flagged", "displayName": "Flagged (|z| > 3.5)", "rowNumber": 0}}, "frame": {"title": "Flagged (|z| > 3.5)", "showTitle": true, "description": "monitoring.invoice_risk_scores · is_anomaly = true.", "showDescription": false}}}, "position": {"x": 2, "y": 5, "width": 2, "height": 2}},
+        {"widget": {"name": "risk_not_scored", "queries": [{"name": "main_query", "query": {"datasetName": "risk_kpis", "fields": [{"name": "not_scored", "expression": "`not_scored`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "counter", "encodings": {"value": {"fieldName": "not_scored", "displayName": "Not scored (shown, not hidden)", "rowNumber": 0}}, "frame": {"title": "Not scored (shown, not hidden)", "showTitle": true, "description": "monitoring.invoice_risk_scores · score_status = NOT_SCORED, with not_scored_reason.", "showDescription": false}}}, "position": {"x": 4, "y": 5, "width": 2, "height": 2}},
+        {"widget": {"name": "risk_band_chart", "queries": [{"name": "main_query", "query": {"datasetName": "risk_bands", "fields": [{"name": "z_band", "expression": "`z_band`"}, {"name": "invoices", "expression": "`invoices`"}, {"name": "batch_id", "expression": "`batch_id`"}], "disaggregated": true}}], "spec": {"version": 3, "widgetType": "bar", "encodings": {"x": {"fieldName": "z_band", "scale": {"type": "categorical"}, "axis": {"hideTitle": true}}, "y": {"fieldName": "invoices", "displayName": "Invoices", "scale": {"type": "quantitative"}, "axis": {"title": "Invoices"}}, "label": {"show": true}, "color": {"fieldName": "batch_id", "scale": {"type": "categorical"}, "legend": {"hideTitle": true, "position": "bottom"}}}, "mark": {"layout": "stack", "colors": ["#2463AD", "#E5A138"]}, "format": {"numberFormat": {"formatType": "numeral", "format": "0,0"}}, "frame": {"title": "Robust z distribution", "showTitle": true, "description": "monitoring.invoice_risk_scores · Most invoices sit within ±2; only two exceed the 3.5 threshold.", "showDescription": true}}}, "position": {"x": 0, "y": 7, "width": 3, "height": 6}},
+        {"widget": {"name": "risk_top_chart", "queries": [{"name": "main_query", "query": {"datasetName": "risk_top", "fields": [{"name": "invoice", "expression": "`invoice`"}, {"name": "robust_z", "expression": "`robust_z`"}, {"name": "result", "expression": "`result`"}], "disaggregated": true}}], "spec": {"version": 3, "widgetType": "bar", "encodings": {"y": {"fieldName": "invoice", "scale": {"type": "categorical"}, "axis": {"hideTitle": true}}, "x": {"fieldName": "robust_z", "displayName": "Robust z", "scale": {"type": "quantitative"}, "axis": {"hideTitle": true}}, "color": {"fieldName": "result", "scale": {"type": "categorical"}, "legend": {"hideTitle": true, "position": "bottom"}}, "label": {"show": true}}, "mark": {"layout": "stack", "colors": ["#D93B3B", "#74C3B5"]}, "format": {"numberFormat": {"formatType": "numeral", "format": "0.00"}}, "frame": {"title": "Top 10 scores (|z|)", "showTitle": true, "description": "monitoring.invoice_risk_scores · INV-501 at 109.27 and INV-502 at 8.09 against a 3.5 threshold.", "showDescription": true}}}, "position": {"x": 3, "y": 7, "width": 3, "height": 6}},
+        {"widget": {"name": "risk_detail_table", "queries": [{"name": "main_query", "query": {"datasetName": "risk_detail", "fields": [{"name": "source_id", "expression": "`source_id`"}, {"name": "invoice_id", "expression": "`invoice_id`"}, {"name": "score_result", "expression": "`score_result`"}, {"name": "robust_z", "expression": "`robust_z`"}, {"name": "score_explanation", "expression": "`score_explanation`"}, {"name": "why_it_matters", "expression": "`why_it_matters`"}, {"name": "invoice_amount", "expression": "`invoice_amount`"}, {"name": "approved_amount", "expression": "`approved_amount`"}, {"name": "outcome", "expression": "`outcome`"}, {"name": "rules", "expression": "`rules`"}, {"name": "batch_id", "expression": "`batch_id`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "table", "encodings": {"columns": [{"fieldName": "source_id", "displayName": "Receipt"}, {"fieldName": "invoice_id", "displayName": "Invoice"}, {"fieldName": "score_result", "displayName": "Result"}, {"fieldName": "robust_z", "displayName": "Robust z"}, {"fieldName": "score_explanation", "displayName": "Calculation"}, {"fieldName": "why_it_matters", "displayName": "Why it matters"}, {"fieldName": "invoice_amount", "displayName": "Billed (INR)"}, {"fieldName": "approved_amount", "displayName": "Approved (INR)"}, {"fieldName": "outcome", "displayName": "Disposition"}, {"fieldName": "rules", "displayName": "Failed rules"}, {"fieldName": "batch_id", "displayName": "Batch"}]}, "frame": {"title": "Every flagged or unscored invoice, with its calculation", "showTitle": true, "description": "monitoring.invoice_risk_scores · The formula is stored per invoice, so a reviewer can recompute the score.", "showDescription": true}}}, "position": {"x": 0, "y": 13, "width": 6, "height": 4}},
+        {"widget": {"name": "risk_eval_h", "multilineTextboxSpec": {"lines": ["### Evaluation on 392 labelled cases", "100 clean + 290 normal fault invoices + 2 injected anomalies. Saved as aggregate counts by `09_test_evidence.sql`; this page never reads the answer key. Empty until 09 runs."]}}, "position": {"x": 0, "y": 17, "width": 6, "height": 2}},
+        {"widget": {"name": "risk_precision", "queries": [{"name": "main_query", "query": {"datasetName": "risk_eval", "fields": [{"name": "precision_pct", "expression": "`precision_pct`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "counter", "encodings": {"value": {"fieldName": "precision_pct", "displayName": "Precision (%)", "rowNumber": 0}}, "frame": {"title": "Precision (%)", "showTitle": true, "description": "monitoring.anomaly_evaluation · TP / (TP + FP).", "showDescription": false}, "format": {"numberFormat": {"formatType": "numeral", "format": "0.0"}}}}, "position": {"x": 0, "y": 19, "width": 2, "height": 2}},
+        {"widget": {"name": "risk_recall", "queries": [{"name": "main_query", "query": {"datasetName": "risk_eval", "fields": [{"name": "recall_pct", "expression": "`recall_pct`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "counter", "encodings": {"value": {"fieldName": "recall_pct", "displayName": "Recall (%)", "rowNumber": 0}}, "frame": {"title": "Recall (%)", "showTitle": true, "description": "monitoring.anomaly_evaluation · TP / (TP + FN).", "showDescription": false}, "format": {"numberFormat": {"formatType": "numeral", "format": "0.0"}}}}, "position": {"x": 2, "y": 19, "width": 2, "height": 2}},
+        {"widget": {"name": "risk_labelled", "queries": [{"name": "main_query", "query": {"datasetName": "risk_eval", "fields": [{"name": "labelled", "expression": "`labelled`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "counter", "encodings": {"value": {"fieldName": "labelled", "displayName": "Labelled cases", "rowNumber": 0}}, "frame": {"title": "Labelled cases", "showTitle": true, "description": "monitoring.anomaly_evaluation · History rows and blank labels are excluded.", "showDescription": false}}}, "position": {"x": 4, "y": 19, "width": 2, "height": 2}},
+        {"widget": {"name": "risk_confusion_table", "queries": [{"name": "main_query", "query": {"datasetName": "risk_confusion", "fields": [{"name": "actual", "expression": "`actual`"}, {"name": "flagged", "expression": "`flagged`"}, {"name": "not_flagged", "expression": "`not_flagged`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "table", "encodings": {"columns": [{"fieldName": "actual", "displayName": "Label"}, {"fieldName": "flagged", "displayName": "Flagged"}, {"fieldName": "not_flagged", "displayName": "Not flagged"}]}, "frame": {"title": "Confusion matrix", "showTitle": true, "description": "monitoring.anomaly_evaluation · Rows are labels; columns are the score decision.", "showDescription": true}}}, "position": {"x": 0, "y": 21, "width": 3, "height": 3}},
+        {"widget": {"name": "risk_limits", "multilineTextboxSpec": {"lines": ["**Limits.** Two positive examples from one repair type cannot establish performance across departments. The baseline is frozen, so a replay never moves the threshold. The score is a review trigger, not a verdict."]}}, "position": {"x": 3, "y": 21, "width": 3, "height": 3}},
+        {"widget": {"name": "risk_priority_chart", "queries": [{"name": "main_query", "query": {"datasetName": "risk_priority", "fields": [{"name": "invoice", "expression": "`invoice`"}, {"name": "severity_pts", "expression": "`severity_pts`"}, {"name": "unusual_pts", "expression": "`unusual_pts`"}, {"name": "money_pts", "expression": "`money_pts`"}, {"name": "overdue_pts", "expression": "`overdue_pts`"}], "disaggregated": true}}], "spec": {"version": 3, "widgetType": "bar", "encodings": {"y": {"fieldName": "invoice", "scale": {"type": "categorical"}, "axis": {"hideTitle": true}}, "x": {"fields": [{"fieldName": "severity_pts", "displayName": "Severity (40)"}, {"fieldName": "unusual_pts", "displayName": "Unusualness (30)"}, {"fieldName": "money_pts", "displayName": "Excess (20)"}, {"fieldName": "overdue_pts", "displayName": "Past due (10)"}], "scale": {"type": "quantitative"}, "axis": {"hideTitle": true}}, "color": {"legend": {"hideTitle": true, "position": "bottom"}}}, "mark": {"layout": "stack", "colors": ["#D93B3B", "#E5A138", "#2463AD", "#8A8F98"]}, "format": {"numberFormat": {"formatType": "numeral", "format": "0.0"}}, "frame": {"title": "Exception priority: how each score is built", "showTitle": true, "description": "monitoring.exception_worklist · priority = 40 × severity + 30 × min(|z| / 10, 1) + 20 × min(excess / 50,000, 1) + 10 × past due.", "showDescription": true}}}, "position": {"x": 0, "y": 24, "width": 6, "height": 6}}
+      ]
+    },
+    {
+      "name": "quality",
+      "displayName": "Quality & reconciliation",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {"widget": {"name": "dq_intro", "multilineTextboxSpec": {"lines": ["## Quality result and reconciliation", "Every invoice receipt ends in exactly one disposition: **received = published + held + duplicate + retry pending**, with zero unaccounted. Gold and quarantine row counts are checked physically, not assumed."]}}, "position": {"x": 0, "y": 0, "width": 6, "height": 2}},
+        {"widget": {"name": "dq_received", "queries": [{"name": "main_query", "query": {"datasetName": "overview", "fields": [{"name": "received", "expression": "`received`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "counter", "encodings": {"value": {"fieldName": "received", "displayName": "Received", "rowNumber": 0}}, "frame": {"title": "Received", "showTitle": true, "description": "gold.business_metrics · Distinct invoice receipts in Bronze.", "showDescription": false}}}, "position": {"x": 0, "y": 2, "width": 1, "height": 2}},
+        {"widget": {"name": "dq_published", "queries": [{"name": "main_query", "query": {"datasetName": "overview", "fields": [{"name": "published", "expression": "`published`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "counter", "encodings": {"value": {"fieldName": "published", "displayName": "Published", "rowNumber": 0}}, "frame": {"title": "Published", "showTitle": true, "description": "gold.business_metrics · Rows in gold.trusted_invoices.", "showDescription": false}}}, "position": {"x": 1, "y": 2, "width": 1, "height": 2}},
+        {"widget": {"name": "dq_held", "queries": [{"name": "main_query", "query": {"datasetName": "overview", "fields": [{"name": "held", "expression": "`held`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "counter", "encodings": {"value": {"fieldName": "held", "displayName": "Held", "rowNumber": 0}}, "frame": {"title": "Held", "showTitle": true, "description": "gold.business_metrics · Rows in silver.quarantine_records.", "showDescription": false}}}, "position": {"x": 2, "y": 2, "width": 1, "height": 2}},
+        {"widget": {"name": "dq_dupes", "queries": [{"name": "main_query", "query": {"datasetName": "overview", "fields": [{"name": "duplicates", "expression": "`duplicates`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "counter", "encodings": {"value": {"fieldName": "duplicates", "displayName": "Duplicate", "rowNumber": 0}}, "frame": {"title": "Duplicate", "showTitle": true, "description": "gold.business_metrics · Recorded, never published.", "showDescription": false}}}, "position": {"x": 3, "y": 2, "width": 1, "height": 2}},
+        {"widget": {"name": "dq_retry", "queries": [{"name": "main_query", "query": {"datasetName": "overview", "fields": [{"name": "retry_pending", "expression": "`retry_pending`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "counter", "encodings": {"value": {"fieldName": "retry_pending", "displayName": "Retry pending", "rowNumber": 0}}, "frame": {"title": "Retry pending", "showTitle": true, "description": "gold.business_metrics · Technical failures awaiting retry.", "showDescription": false}}}, "position": {"x": 4, "y": 2, "width": 1, "height": 2}},
+        {"widget": {"name": "dq_unacc", "queries": [{"name": "main_query", "query": {"datasetName": "overview", "fields": [{"name": "unaccounted", "expression": "`unaccounted`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "counter", "encodings": {"value": {"fieldName": "unaccounted", "displayName": "Unaccounted", "rowNumber": 0}}, "frame": {"title": "Unaccounted", "showTitle": true, "description": "gold.business_metrics · Target 0.", "showDescription": false}}}, "position": {"x": 5, "y": 2, "width": 1, "height": 2}},
+        {"widget": {"name": "dq_recon_table", "queries": [{"name": "main_query", "query": {"datasetName": "dq_reconciliation", "fields": [{"name": "batch_id", "expression": "`batch_id`"}, {"name": "equation", "expression": "`equation`"}, {"name": "balance", "expression": "`balance`"}, {"name": "verdict", "expression": "`verdict`"}, {"name": "bronze_rows", "expression": "`bronze_rows`"}, {"name": "gold_rows", "expression": "`gold_rows`"}, {"name": "quarantine_rows", "expression": "`quarantine_rows`"}, {"name": "unaccounted", "expression": "`unaccounted`"}, {"name": "straight_through_pct", "expression": "`straight_through_pct`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "table", "encodings": {"columns": [{"fieldName": "batch_id", "displayName": "Batch"}, {"fieldName": "equation", "displayName": "Received = published + held + duplicate + retry"}, {"fieldName": "balance", "displayName": "Balance"}, {"fieldName": "verdict", "displayName": "Certification"}, {"fieldName": "bronze_rows", "displayName": "Bronze rows"}, {"fieldName": "gold_rows", "displayName": "Gold rows"}, {"fieldName": "quarantine_rows", "displayName": "Quarantine rows"}, {"fieldName": "unaccounted", "displayName": "Unaccounted"}, {"fieldName": "straight_through_pct", "displayName": "Straight-through %"}]}, "frame": {"title": "Reconciliation by batch", "showTitle": true, "description": "gold.batch_certification, bronze.raw_documents, gold.trusted_invoices, silver.quarantine_records · Balanced when Bronze = received and physical Gold/quarantine rows match.", "showDescription": true}}}, "position": {"x": 0, "y": 4, "width": 6, "height": 4}},
+        {"widget": {"name": "dq_dim_table", "queries": [{"name": "main_query", "query": {"datasetName": "dq_dimensions", "fields": [{"name": "dimension", "expression": "`dimension`"}, {"name": "rules", "expression": "`rules`"}, {"name": "checked", "expression": "`checked`"}, {"name": "failed", "expression": "`failed`"}, {"name": "pass_pct", "expression": "`pass_pct`"}, {"name": "affected_receipts", "expression": "`affected_receipts`"}, {"name": "affected_ids", "expression": "`affected_ids`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "table", "encodings": {"columns": [{"fieldName": "dimension", "displayName": "Dimension"}, {"fieldName": "rules", "displayName": "Rules"}, {"fieldName": "checked", "displayName": "Checked"}, {"fieldName": "failed", "displayName": "Failed"}, {"fieldName": "pass_pct", "displayName": "Pass %"}, {"fieldName": "affected_receipts", "displayName": "Affected"}, {"fieldName": "affected_ids", "displayName": "Affected IDs"}]}, "frame": {"title": "Quality checks by dimension", "showTitle": true, "description": "monitoring.data_quality_logs · Every rule runs on every receipt of every batch; failures list source IDs (DOC = invoice, ORD = work order).", "showDescription": true}}}, "position": {"x": 0, "y": 8, "width": 6, "height": 5}},
+        {"widget": {"name": "dq_orders_table", "queries": [{"name": "main_query", "query": {"datasetName": "dq_orders", "fields": [{"name": "batch_id", "expression": "`batch_id`"}, {"name": "received", "expression": "`received`"}, {"name": "conforming", "expression": "`conforming`"}, {"name": "schema_exceptions", "expression": "`schema_exceptions`"}, {"name": "drift_detail", "expression": "`drift_detail`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "table", "encodings": {"columns": [{"fieldName": "batch_id", "displayName": "Batch"}, {"fieldName": "received", "displayName": "Received"}, {"fieldName": "conforming", "displayName": "Conforming"}, {"fieldName": "schema_exceptions", "displayName": "Schema exceptions"}, {"fieldName": "drift_detail", "displayName": "Drift detail"}]}, "frame": {"title": "Work-order feed: received = conforming + schema exceptions", "showTitle": true, "description": "silver.work_orders · Raw JSON preserved in Bronze; the changed field is flagged, never silently mapped.", "showDescription": true}}}, "position": {"x": 0, "y": 13, "width": 3, "height": 4}},
+        {"widget": {"name": "dq_fresh_table", "queries": [{"name": "main_query", "query": {"datasetName": "dq_freshness", "fields": [{"name": "batch_id", "expression": "`batch_id`"}, {"name": "invoices", "expression": "`invoices`"}, {"name": "median_lag_h", "expression": "`median_lag_h`"}, {"name": "p95_lag_h", "expression": "`p95_lag_h`"}, {"name": "max_lag_h", "expression": "`max_lag_h`"}, {"name": "over_24h", "expression": "`over_24h`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "table", "encodings": {"columns": [{"fieldName": "batch_id", "displayName": "Batch"}, {"fieldName": "invoices", "displayName": "Invoices"}, {"fieldName": "median_lag_h", "displayName": "Median lag (h)"}, {"fieldName": "p95_lag_h", "displayName": "P95 lag (h)"}, {"fieldName": "max_lag_h", "displayName": "Max lag (h)"}, {"fieldName": "over_24h", "displayName": "Over 24 h"}]}, "frame": {"title": "Freshness: arrival lag from source event time", "showTitle": true, "description": "silver.validated_invoices · arrival_time − event_time from the source, never the processing clock. LATE_ARRIVAL above 24 h.", "showDescription": true}}}, "position": {"x": 3, "y": 13, "width": 3, "height": 4}}
       ]
     },
     {
