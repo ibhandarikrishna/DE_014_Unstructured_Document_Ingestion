@@ -2,7 +2,9 @@
 
 **Proposed demo:** Match a municipal contractor's free-text invoice to a JSON work order. If an invoice claims INR 90,000 against an approved INR 10,000, hold it for review and show the original documents and the INR 80,000 difference.
 
-The [organisers' brief](./docs/REQUIREMENTS.md) defines the requirements. The [CivicGuard AI plan](./docs/PLAN.md) covers the architecture, demo and three-hour schedule. Schema setup and [Bronze ingestion](./notebooks/02_bronze_ingestion.sql) are ready for the [synthetic dataset](./dataset/). Silver and Gold are planned.
+The [organisers' brief](./docs/REQUIREMENTS.md) defines the requirements. The [CivicGuard AI plan](./docs/PLAN.md) covers the architecture, demo and three-hour schedule. The bundle includes setup, [Bronze ingestion](./notebooks/02_bronze_ingestion.sql) and a separate [Silver and Gold job](#run-silver-and-gold) for the [synthetic dataset](./dataset/).
+
+**How we approached it (FDE view):** we designed around who must act, not just what to detect. Every exception is routed to one owner (contractor, work-order feed team, finance reviewer or platform) with a next action, deadline and transparent priority. Every batch gets a trust verdict before anyone uses it. See [FDE discovery and rollout](./docs/fde-discovery-and-rollout-2026-12-19.md) and run [10_operating_model.sql](./notebooks/10_operating_model.sql) after `06` to build `monitoring.rule_catalog`, `monitoring.exception_worklist` and `gold.batch_certification`.
 
 ## Databricks setup
 
@@ -18,16 +20,15 @@ databricks bundle deploy -p civicguard
 databricks bundle summary -p civicguard
 ```
 
-The default `hackathon` target syncs [notebooks](./notebooks/) and the four input files to `CivicGuard_AI/hackathon/files/notebooks` and `files/dataset/inputs` under your workspace user folder. The answer key in `dataset/answer_key/` is never synced. The bundle manages the setup job, Bronze job and [AI/BI dashboard](./dashboards/civicguard_operations.lvdash.json). Deployment does **not** run jobs, write to a volume or grant dashboard access.
+The default `hackathon` target syncs [notebooks](./notebooks/) and the four input files to `CivicGuard_AI/hackathon/files/notebooks` and `files/dataset/inputs` under your workspace user folder. The answer key in `dataset/answer_key/` is never synced. The bundle manages three jobs and the [AI/BI dashboard](./dashboards/civicguard_operations.lvdash.json). Deployment does **not** run jobs, write to a volume or grant dashboard access.
 
-Run [00_setup.sql](./notebooks/00_setup.sql) separately to create only missing schemas, then open the dashboard:
+Run [00_setup.sql](./notebooks/00_setup.sql) separately to create missing schemas and the run log:
 
 ```powershell
 databricks bundle run civicguard_setup -p civicguard
-databricks bundle open civicguard_operations -p civicguard
 ```
 
-Check that setup lists `bronze`, `gold`, `monitoring` and `silver`. The initial dashboard reads catalog metadata, not invoice results. Neither setup nor the dashboard calls AI.
+Check that setup lists `bronze`, `gold`, `monitoring` and `silver`. The pipeline status table reads `monitoring.pipeline_runs` directly. The other [dashboard widgets](#operations-dashboard) require the reporting views installed after the first full Silver and Gold run.
 
 For notebook development, use `databricks bundle sync --watch -p civicguard` to push local edits. For dashboard or job changes, rerun validation, plan and deployment. If editing the dashboard in Databricks, save any local changes first, then pull the UI version with `databricks bundle generate dashboard --resource civicguard_operations --force -p civicguard` before redeploying. This overwrites the local dashboard definition.
 
@@ -47,7 +48,7 @@ The [dataset](./dataset/) folder holds four input files with **300 records each*
 
 Expected after both stages: **600 receipts = 590 published + 8 held + 2 duplicates**. The INR 80,000 excess comes from `INV-501` alone. `INV-502` is unusual but within its approved amount.
 
-For a small AI trial, select `DOC-031` (valid), `DOC-041` (over limit) and `DOC-043` (missing total). Check the remaining budget before processing all 598 distinct invoice texts.
+The smoke run uses the first invoice by source ID in the selected batch. Check the remaining AI budget before processing all 598 distinct invoice texts.
 
 ## Run Bronze ingestion
 
@@ -76,7 +77,38 @@ These are expected counts starting from empty tables. Inspect staging failures i
 
 The insert-only merges preserve the first run ID and source file. A changed payload under the same source ID creates another version; identical invoice text under a different ID is also retained. If an attempt fails, inspect `error_message`, correct the input or dependency and rerun the same batch. Already landed rows are not rewritten.
 
-## Proposed data flow
+## Run Silver and Gold
+
+Run Bronze **then** `civicguard_silver_gold` for each batch in order: `history`, `clean`, `fault`. The separate job requires SQL warehouse and `ai_extract` access, read access to Bronze, table creation and write access in `silver`, `monitoring` and `gold`, and permission to create the Gold view.
+
+```powershell
+# Default mode: extract only one distinct payload, never publish a partial batch.
+databricks bundle run civicguard_silver_gold -p civicguard --params batch_id=history,mode=smoke
+# Inspect the smoke result and AI spend, then process the remaining history payloads.
+databricks bundle run civicguard_silver_gold -p civicguard --params batch_id=history,mode=batch
+```
+
+Repeat the second command with `batch_id=clean` and then `batch_id=fault` after their respective Bronze runs. A successful replay uses cached extractions, preserves the frozen baseline and publishes no new rows.
+
+| Task | Result |
+| --- | --- |
+| [03_ai_extraction.sql](./notebooks/03_ai_extraction.sql) | `ai_extract` 2.1 on invoice text only, with citations and confidence in `silver.extracted_invoices.evidence_json`. Successful attempts are reused by payload hash and extraction version. |
+| [04_silver_validation.sql](./notebooks/04_silver_validation.sql) | Parse work orders, validate required fields, verbatim totals, freshness and approvals, and record rule results. |
+| [05_anomaly_detection.sql](./notebooks/05_anomaly_detection.sql) | Freeze median and MAD from 200 valid history bills. Score later batches and flag absolute robust z-scores above 3.5. |
+| [06_gold_publish.sql](./notebooks/06_gold_publish.sql) | Resolve duplicates against accepted bills, publish trusted invoices, quarantine holds, and check actual destinations. `gold.business_metrics` aggregates published amounts. |
+
+To demonstrate recovery, use `--params batch_id=fault,mode=batch,simulate_failure=DOC-042` on the **first full fault run**. The job reports failure after recording `RETRY_PENDING`. Rerun with `--params batch_id=fault,mode=batch` to retry only failed payloads. Inspect `krishna_bhandari.monitoring.pipeline_runs` for per-attempt counts (`extraction.rows_in` counts AI calls) and `krishna_bhandari.monitoring.data_quality_logs` for the latest rule results per batch.
+
+## Operations dashboard
+
+Open [CivicGuard AI - Operations](https://dbc-a1adf718-02a7.cloud.databricks.com/dashboardsv3/01f1fb78bb4c194eb473c52f33aebfb2/published?w=7474644116043573) or run `databricks bundle open civicguard_operations -p civicguard`. On a fresh deployment, run [08_operations.sql](./notebooks/08_operations.sql) once on the assigned warehouse after the first successful `mode=batch` run. It creates `monitoring.invoice_operations` and `monitoring.feed_counts` and expands `gold.business_metrics` to report by batch, department and currency. Run it as the owner of the Gold view with permission to create monitoring views.
+
+- **Invoice overview** compares billed and approved amounts, shows published totals by contractor, and lists exceptions and trusted invoices. Search by source or invoice ID. The pass rate is total published divided by total received. Excess under review counts a matched held invoice once, even if multiple rules fail.
+- **Pipeline health** shows unaccounted receipts, pending retries, duplicates, latest stage status and duration, feed volumes, replay counts, late arrivals, missing dependencies, unscored receipts and affected source IDs by rule.
+
+Select **Refresh** after each batch. Refreshes query saved data only; they never run AI, change dispositions or initiate payments. Viewers use their own warehouse and data permissions. The review queue is empty when all receipts are published.
+
+## Data flow
 
 | Schema | Responsibility |
 | --- | --- |

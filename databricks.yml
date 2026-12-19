@@ -48,6 +48,54 @@ resources:
             notebook_path: ./notebooks/02_bronze_ingestion.sql
             warehouse_id: ${var.warehouse_id}
 
+    civicguard_silver_gold:
+      name: CivicGuard AI - Silver and Gold
+      max_concurrent_runs: 1
+      parameters:
+        - name: batch_id
+          default: history
+        - name: mode
+          default: smoke
+        - name: simulate_failure
+          default: none
+      tasks:
+        - task_key: extract_invoices
+          notebook_task:
+            notebook_path: ./notebooks/03_ai_extraction.sql
+            warehouse_id: ${var.warehouse_id}
+        - task_key: full_batch
+          depends_on:
+            - task_key: extract_invoices
+          condition_task:
+            op: EQUAL_TO
+            left: "{{job.parameters.mode}}"
+            right: batch
+        - task_key: validate_silver
+          depends_on:
+            - task_key: full_batch
+              outcome: "true"
+          notebook_task:
+            notebook_path: ./notebooks/04_silver_validation.sql
+            warehouse_id: ${var.warehouse_id}
+        - task_key: score_invoices
+          depends_on:
+            - task_key: validate_silver
+          notebook_task:
+            notebook_path: ./notebooks/05_anomaly_detection.sql
+            warehouse_id: ${var.warehouse_id}
+        - task_key: publish_gold
+          depends_on:
+            - task_key: score_invoices
+          notebook_task:
+            notebook_path: ./notebooks/06_gold_publish.sql
+            warehouse_id: ${var.warehouse_id}
+        - task_key: explain_holds
+          depends_on:
+            - task_key: publish_gold
+          notebook_task:
+            notebook_path: ./notebooks/07_ai_investigation.sql
+            warehouse_id: ${var.warehouse_id}
+
   dashboards:
     civicguard_operations:
       display_name: CivicGuard AI - Operations

@@ -1,69 +1,650 @@
 {
   "datasets": [
     {
-      "name": "catalog_readiness",
-      "displayName": "CivicGuard catalog readiness",
+      "name": "overview",
+      "displayName": "Invoice outcomes across all batches",
       "queryLines": [
-        "WITH required(layer, purpose) AS (VALUES\n",
-        "  ('bronze', 'Original invoices and work orders'),\n",
-        "  ('silver', 'Validation and quarantine'),\n",
-        "  ('gold', 'Trusted invoices'),\n",
-        "  ('monitoring', 'Runs, quality and review history')\n",
+        "SELECT sum(received) AS received, sum(published_invoices) AS published,\n",
+        "       round(100.0 * sum(published_invoices) / nullif(sum(received), 0), 2) AS quality,\n",
+        "       sum(held) AS held, sum(high_risk) AS high_risk, sum(excess_under_review_inr) AS excess,\n",
+        "       sum(duplicates) AS duplicates, sum(retry_pending) AS retry_pending, sum(unaccounted) AS unaccounted\n",
+        "FROM krishna_bhandari.gold.business_metrics"
+      ]
+    },
+    {
+      "name": "amounts",
+      "displayName": "Largest matched bills and their limits",
+      "queryLines": [
+        "SELECT concat(invoice_id, ' / ', source_id) AS bill, invoice_amount, approved_amount\n",
+        "FROM krishna_bhandari.monitoring.invoice_operations\n",
+        "WHERE is_matched AND outcome IN ('PUBLISHED', 'HELD') AND invoice_amount IS NOT NULL\n",
+        "ORDER BY invoice_amount DESC, source_id LIMIT 8"
+      ]
+    },
+    {
+      "name": "contractors",
+      "displayName": "Published amounts by contractor",
+      "queryLines": [
+        "SELECT contractor, sum(invoice_amount) AS total_inr\n",
+        "FROM krishna_bhandari.gold.trusted_invoices\n",
+        "GROUP BY contractor ORDER BY total_inr DESC, contractor LIMIT 8"
+      ]
+    },
+    {
+      "name": "exceptions",
+      "displayName": "Receipts requiring attention",
+      "queryLines": [
+        "SELECT source_id, invoice_id, outcome, contractor, work_order_id, batch_id,\n",
+        "       concat_ws(', ', final_rule_codes) AS rules, invoice_amount, approved_amount,\n",
+        "       round(robust_z, 2) AS score, excess_amount, review_status, ai_status, explanation, last_simulation,\n",
+        "       CASE outcome WHEN 'RETRY_PENDING' THEN 'Retry failed extraction'\n",
+        "                    WHEN 'DUPLICATE' THEN concat('Compare with ', duplicate_of)\n",
+        "                    WHEN 'UNACCOUNTED' THEN 'Check the latest pipeline run'\n",
+        "                    ELSE recommended_action END AS next_action\n",
+        "FROM krishna_bhandari.monitoring.invoice_operations\n",
+        "LEFT JOIN krishna_bhandari.monitoring.incident_review USING (source_id, payload_hash)\n",
+        "WHERE outcome <> 'PUBLISHED'\n",
+        "ORDER BY excess_amount DESC NULLS LAST, abs(robust_z) DESC NULLS LAST, source_id"
+      ]
+    },
+    {
+      "name": "repair_counts",
+      "displayName": "Source-verified fixes and technical recoveries",
+      "queryLines": [
+        "SELECT count(DISTINCT source_id, payload_hash) FILTER (WHERE kind = 'CORRECTION') AS corrected_receipts,\n",
+        "       count_if(kind = 'CORRECTION') AS corrected_fields,\n",
+        "       count_if(kind = 'RECOVERY') AS recovered\n",
+        "FROM krishna_bhandari.monitoring.receipt_repairs"
+      ]
+    },
+    {
+      "name": "corrections",
+      "displayName": "What changed between AI and Silver",
+      "queryLines": [
+        "SELECT source_id, field_name, original_value, verified_value, outcome, resolution, proof, invoice_id, batch_id\n",
+        "FROM krishna_bhandari.monitoring.receipt_repairs WHERE kind = 'CORRECTION'\n",
+        "ORDER BY CASE field_name WHEN 'Contractor' THEN 1 WHEN 'Date' THEN 2 ELSE 3 END, source_id"
+      ]
+    },
+    {
+      "name": "recoveries",
+      "displayName": "Technical recovery and business outcome",
+      "queryLines": [
+        "SELECT source_id, original_value, verified_value, outcome, proof, resolution, extraction_run_id\n",
+        "FROM krishna_bhandari.monitoring.receipt_repairs WHERE kind = 'RECOVERY' ORDER BY source_id"
+      ]
+    },
+    {
+      "name": "blocked_rows",
+      "displayName": "Business exceptions that cannot be silently fixed",
+      "queryLines": [
+        "SELECT o.source_id, o.outcome, concat_ws(', ', o.final_rule_codes) AS reason,\n",
+        " CASE WHEN o.outcome = 'DUPLICATE' THEN concat('Already published: ', o.duplicate_of)\n",
+        "      WHEN array_contains(o.final_rule_codes, 'OVER_LIMIT') THEN concat('INR ', format_number(o.invoice_amount,0), ' vs limit ', format_number(o.approved_amount,0))\n",
+        "      WHEN array_contains(o.final_rule_codes, 'INVALID_TOTAL') THEN v.total_text\n",
+        "      WHEN array_contains(o.final_rule_codes, 'MISSING_TOTAL') THEN 'Total absent from invoice'\n",
+        "      WHEN array_contains(o.final_rule_codes, 'CONTRACTOR_MISMATCH') THEN concat(o.contractor, ' vs ', v.wo_contractor)\n",
+        "      WHEN array_contains(o.final_rule_codes, 'SCHEMA_DRIFT') THEN concat('Missing: ', concat_ws(', ', w.missing_keys), '; unexpected: ', concat_ws(', ', w.unexpected_keys))\n",
+        "      WHEN array_contains(o.final_rule_codes, 'WORK_ORDER_NOT_FOUND') THEN concat(o.work_order_id, ' not received')\n",
+        "      WHEN array_contains(o.final_rule_codes, 'LATE_ARRIVAL') THEN concat(timestampdiff(HOUR,v.event_time,v.arrival_time), ' hours; limit 24')\n",
+        "      WHEN array_contains(o.final_rule_codes, 'AMOUNT_ANOMALY') THEN concat('Robust z = ',round(o.robust_z,2), '; limit 3.5')\n",
+        "      ELSE v.total_text END AS evidence,\n",
+        " CASE WHEN o.outcome = 'DUPLICATE' THEN 'Keep original; skip repeat'\n",
+        "      WHEN o.outcome = 'RETRY_PENDING' THEN 'Retry failed extraction only'\n",
+        "      WHEN o.outcome = 'UNACCOUNTED' THEN 'Reconcile pipeline outputs'\n",
+        "      ELSE o.recommended_action END AS next_step,\n",
+        " i.last_simulation, i.explanation, o.invoice_id\n",
+        "FROM krishna_bhandari.monitoring.invoice_operations o\n",
+        "LEFT JOIN krishna_bhandari.silver.validated_invoices v USING (source_id,payload_hash)\n",
+        "LEFT JOIN krishna_bhandari.monitoring.incident_review i ON i.source_id=o.source_id AND i.payload_hash=o.payload_hash\n",
+        "LEFT JOIN krishna_bhandari.silver.work_orders w ON w.work_order_source_id=v.work_order_source_id AND w.work_order_payload_hash=v.work_order_payload_hash\n",
+        "WHERE o.outcome <> 'PUBLISHED' ORDER BY o.source_id"
+      ]
+    },
+    {
+      "name": "published_register",
+      "displayName": "Trusted invoices and source references",
+      "queryLines": [
+        "SELECT invoice_id, contractor, site, invoice_date, work_order_id, invoice_amount, approved_amount,\n",
+        "       invoice_source_id, work_order_source_id, batch_id\n",
+        "FROM krishna_bhandari.gold.trusted_invoices ORDER BY invoice_date DESC, invoice_id"
+      ]
+    },
+    {
+      "name": "batch_health",
+      "displayName": "Feed volumes and rule outcomes",
+      "queryLines": [
+        "WITH feeds AS (\n",
+        "  SELECT batch_id, sum(receipts) FILTER (WHERE feed = 'invoice') AS invoices,\n",
+        "         sum(receipts) FILTER (WHERE feed = 'work_order') AS orders\n",
+        "  FROM krishna_bhandari.monitoring.feed_counts GROUP BY batch_id\n",
         ")\n",
-        "SELECT r.layer, r.purpose,\n",
-        "       IF(s.schema_name IS NULL, 'Not visible', 'Ready') AS schema_status,\n",
-        "       COUNT(t.table_name) AS visible_objects\n",
-        "FROM required r\n",
-        "LEFT JOIN krishna_bhandari.information_schema.schemata s ON s.schema_name = r.layer\n",
-        "LEFT JOIN krishna_bhandari.information_schema.tables t ON t.table_schema = s.schema_name\n",
-        "GROUP BY r.layer, r.purpose, s.schema_name"
+        "SELECT f.batch_id, f.invoices, f.orders, sum(m.published_invoices) AS published,\n",
+        "       sum(m.held) AS held, sum(m.duplicates) AS duplicates, sum(m.dependencies) AS dependencies,\n",
+        "       sum(m.late_arrivals) AS late_arrivals, sum(m.not_scored) AS not_scored, sum(m.unaccounted) AS unaccounted\n",
+        "FROM feeds f LEFT JOIN krishna_bhandari.gold.business_metrics m USING (batch_id)\n",
+        "GROUP BY f.batch_id, f.invoices, f.orders\n",
+        "ORDER BY CASE f.batch_id WHEN 'history' THEN 1 WHEN 'clean' THEN 2 ELSE 3 END"
+      ]
+    },
+    {
+      "name": "rules",
+      "displayName": "Data quality checks and affected receipts",
+      "queryLines": [
+        "SELECT batch_id, stage, rule_code, checked_count, failed_count, concat_ws(', ', affected_ids) AS sources\n",
+        "FROM krishna_bhandari.monitoring.data_quality_logs\n",
+        "ORDER BY failed_count DESC, batch_id, stage, rule_code"
+      ]
+    },
+    {
+      "name": "ingestion_runs",
+      "displayName": "Last twelve successful ingestion attempts",
+      "queryLines": [
+        "SELECT concat(date_format(from_utc_timestamp(started_at, 'Asia/Kolkata'), 'HH:mm:ss'), ' ', batch_id) AS attempt,\n",
+        "       rows_new, rows_replayed\n",
+        "FROM krishna_bhandari.monitoring.pipeline_runs\n",
+        "WHERE stage = 'bronze' AND status = 'SUCCEEDED' ORDER BY started_at DESC LIMIT 12"
+      ]
+    },
+    {
+      "name": "pipeline_status",
+      "displayName": "CivicGuard latest run per batch and stage",
+      "queryLines": [
+        "-- Reads only CivicGuard tables; no information_schema (system.information_schema is not granted).\n",
+        "SELECT batch_id,\n",
+        "       stage,\n",
+        "       IF(status = 'FAILED', '🔴 FAILED', status) AS status,\n",
+        "       started_at,\n",
+        "       ended_at,\n",
+        "       timestampdiff(SECOND, started_at, coalesce(ended_at, current_timestamp())) AS duration_seconds,\n",
+        "       rows_in,\n",
+        "       rows_new,\n",
+        "       rows_replayed,\n",
+        "       rows_out, run_id,\n",
+        "       error_category,\n",
+        "       error_message\n",
+        "FROM krishna_bhandari.monitoring.pipeline_runs\n",
+        "QUALIFY row_number() OVER (PARTITION BY batch_id, stage ORDER BY started_at DESC) = 1\n",
+        "ORDER BY CASE batch_id WHEN 'history' THEN 1 WHEN 'clean' THEN 2 WHEN 'fault' THEN 3 ELSE 4 END, started_at"
       ]
     }
   ],
   "pages": [
     {
-      "name": "readiness",
-      "displayName": "Deployment readiness",
+      "name": "finance",
+      "displayName": "Invoice overview",
       "pageType": "PAGE_TYPE_CANVAS",
       "layout": [
         {
           "widget": {
-            "name": "schema_inventory",
+            "name": "received",
+            "queries": [{"name":"main_query","query":{"datasetName":"overview","fields":[{"name":"received","expression":"`received`"}],"disaggregated":true}}],
+            "spec": {
+              "version":2,"widgetType":"counter",
+              "encodings":{"value":{"fieldName":"received","displayName":"Received","rowNumber":0}},
+              "frame":{"title":"Invoices received","showTitle":true,"description":"gold.business_metrics · Distinct Bronze receipts across all batches.","showDescription":false}
+            }
+          },
+          "position":{"x":0,"y":0,"width":2,"height":2}
+        },
+        {
+          "widget": {
+            "name": "published",
+            "queries": [{"name":"main_query","query":{"datasetName":"overview","fields":[{"name":"published","expression":"`published`"}],"disaggregated":true}}],
+            "spec": {
+              "version":2,"widgetType":"counter",
+              "encodings":{"value":{"fieldName":"published","displayName":"Published","rowNumber":0}},
+              "frame":{"title":"Published to Gold","showTitle":true,"description":"gold.business_metrics · Confirmed against trusted invoices.","showDescription":false}
+            }
+          },
+          "position":{"x":2,"y":0,"width":2,"height":2}
+        },
+        {
+          "widget": {
+            "name": "quality",
+            "queries": [{"name":"main_query","query":{"datasetName":"overview","fields":[{"name":"quality","expression":"`quality`"}],"disaggregated":true}}],
+            "spec": {
+              "version":2,"widgetType":"counter",
+              "encodings":{"value":{"fieldName":"quality","displayName":"Pass rate","rowNumber":0}},
+              "format":{"numberFormat":{"formatType":"numeral","format":"0.00"}},
+              "frame":{"title":"Quality pass rate (%)","showTitle":true,"description":"gold.business_metrics · Published divided by all received invoices.","showDescription":false}
+            }
+          },
+          "position":{"x":4,"y":0,"width":2,"height":2}
+        },
+        {
+          "widget": {
+            "name": "held",
+            "queries": [{"name":"main_query","query":{"datasetName":"overview","fields":[{"name":"held","expression":"`held`"}],"disaggregated":true}}],
+            "spec": {
+              "version":2,"widgetType":"counter",
+              "encodings":{"value":{"fieldName":"held","displayName":"Held","rowNumber":0}},
+              "frame":{"title":"Held for review","showTitle":true,"description":"gold.business_metrics · Receipts confirmed in quarantine.","showDescription":false}
+            }
+          },
+          "position":{"x":0,"y":2,"width":2,"height":2}
+        },
+        {
+          "widget": {
+            "name": "high_risk",
+            "queries": [{"name":"main_query","query":{"datasetName":"overview","fields":[{"name":"high_risk","expression":"`high_risk`"}],"disaggregated":true}}],
+            "spec": {
+              "version":2,"widgetType":"counter",
+              "encodings":{"value":{"fieldName":"high_risk","displayName":"High risk","rowNumber":0}},
+              "frame":{"title":"High-risk invoices","showTitle":true,"description":"gold.business_metrics · Over limit or statistically unusual. Each receipt counts once.","showDescription":false}
+            }
+          },
+          "position":{"x":2,"y":2,"width":2,"height":2}
+        },
+        {
+          "widget": {
+            "name": "excess",
+            "queries": [{"name":"main_query","query":{"datasetName":"overview","fields":[{"name":"excess","expression":"`excess`"}],"disaggregated":true}}],
+            "spec": {
+              "version":2,"widgetType":"counter",
+              "encodings":{"value":{"fieldName":"excess","displayName":"INR","rowNumber":0}},
+              "format":{"numberFormat":{"formatType":"numeral","format":"0,0"}},
+              "frame":{"title":"Excess under review (INR)","showTitle":true,"description":"gold.business_metrics · Positive difference once per matched, held invoice.","showDescription":false}
+            }
+          },
+          "position":{"x":4,"y":2,"width":2,"height":2}
+        },
+        {
+          "widget": {
+            "name":"claim_vs_limit",
+            "queries":[{"name":"main_query","query":{"datasetName":"amounts","disaggregated":true,"fields":[
+              {"name":"bill","expression":"`bill`"},{"name":"invoice_amount","expression":"`invoice_amount`"},{"name":"approved_amount","expression":"`approved_amount`"}
+            ]}}],
+            "spec":{
+              "version":3,"widgetType":"bar",
+              "encodings":{
+                "x":{"fields":[{"fieldName":"invoice_amount","displayName":"Invoiced"},{"fieldName":"approved_amount","displayName":"Approved"}],"scale":{"type":"quantitative"},"axis":{"hideTitle":true}},
+                "y":{"fieldName":"bill","scale":{"type":"categorical"},"axis":{"hideTitle":true}},
+                "color":{"legend":{"hideTitle":true,"position":"bottom"}}
+              },
+              "mark":{"layout":"group","colors":["#2463AD","#74C3B5"]},
+              "format":{"numberFormat":{"formatType":"numeral","format":"0,0"}},
+              "frame":{"title":"Largest bills vs. approval (INR)","showTitle":true,"description":"monitoring.invoice_operations · Top eight matched bills, including holds.","showDescription":false}
+            }
+          },
+          "position":{"x":0,"y":4,"width":3,"height":6}
+        },
+        {
+          "widget":{
+            "name":"published_by_contractor",
+            "queries":[{"name":"main_query","query":{"datasetName":"contractors","disaggregated":true,"fields":[
+              {"name":"contractor","expression":"`contractor`"},{"name":"total_inr","expression":"`total_inr`"}
+            ]}}],
+            "spec":{
+              "version":3,"widgetType":"bar",
+              "encodings":{
+                "x":{"fieldName":"total_inr","displayName":"INR","scale":{"type":"quantitative"},"axis":{"hideTitle":true}},
+                "y":{"fieldName":"contractor","scale":{"type":"categorical","sort":{"by":"x-reversed"}},"axis":{"hideTitle":true}},
+                "label":{"show":true}
+              },
+              "mark":{"colors":["#117D76"]},
+              "format":{"numberFormat":{"formatType":"numeral","format":"0,0"}},
+              "frame":{"title":"Published by contractor (INR)","showTitle":true,"description":"gold.trusted_invoices · Eight largest published totals. Holds and duplicates excluded.","showDescription":false}
+            }
+          },
+          "position":{"x":3,"y":4,"width":3,"height":6}
+        },
+        {
+          "widget":{
+            "name":"review_queue",
+            "queries":[{"name":"main_query","query":{"datasetName":"exceptions","disaggregated":true,"fields":[
+              {"name":"source_id","expression":"`source_id`"},{"name":"invoice_id","expression":"`invoice_id`"},
+              {"name":"outcome","expression":"`outcome`"},{"name":"contractor","expression":"`contractor`"},
+              {"name":"rules","expression":"`rules`"},{"name":"score","expression":"`score`"},
+              {"name":"excess_amount","expression":"`excess_amount`"},{"name":"next_action","expression":"`next_action`"},
+              {"name":"ai_status","expression":"`ai_status`"},{"name":"explanation","expression":"`explanation`"},
+              {"name":"last_simulation","expression":"`last_simulation`"},
+              {"name":"work_order_id","expression":"`work_order_id`"},{"name":"invoice_amount","expression":"`invoice_amount`"},
+              {"name":"approved_amount","expression":"`approved_amount`"},{"name":"review_status","expression":"`review_status`"},
+              {"name":"batch_id","expression":"`batch_id`"}
+            ]}}],
+            "spec":{
+              "version":2,"widgetType":"table",
+              "encodings":{"columns":[
+                {"fieldName":"source_id","displayName":"Receipt"},
+                {"fieldName":"invoice_id","displayName":"Invoice"},
+                {"fieldName":"outcome","displayName":"Outcome"},
+                {"fieldName":"contractor","displayName":"Contractor"},
+                {"fieldName":"rules","displayName":"Failed rules"},
+                {"fieldName":"score","displayName":"Robust z"},
+                {"fieldName":"excess_amount","displayName":"Excess (INR)"},
+                {"fieldName":"next_action","displayName":"Next action"},
+                {"fieldName":"ai_status","displayName":"AI status"},
+                {"fieldName":"explanation","displayName":"AI explanation"},
+                {"fieldName":"last_simulation","displayName":"Last simulation"},
+                {"fieldName":"work_order_id","displayName":"Order"},
+                {"fieldName":"invoice_amount","displayName":"Billed (INR)"},
+                {"fieldName":"approved_amount","displayName":"Approved (INR)"},
+                {"fieldName":"review_status","displayName":"Review"},
+                {"fieldName":"batch_id","displayName":"Batch"}
+              ]},
+              "frame":{"title":"Exceptions and next actions","showTitle":true,"description":"monitoring.invoice_operations · Search by receipt, invoice, contractor or rule. Empty when every receipt is published.","showDescription":true}
+            }
+          },
+          "position":{"x":0,"y":10,"width":6,"height":5}
+        },
+        {
+          "widget":{
+            "name":"trusted_register",
+            "queries":[{"name":"main_query","query":{"datasetName":"published_register","disaggregated":true,"fields":[
+              {"name":"invoice_id","expression":"`invoice_id`"},{"name":"contractor","expression":"`contractor`"},
+              {"name":"site","expression":"`site`"},{"name":"invoice_date","expression":"`invoice_date`"},
+              {"name":"work_order_id","expression":"`work_order_id`"},{"name":"invoice_amount","expression":"`invoice_amount`"},
+              {"name":"approved_amount","expression":"`approved_amount`"},{"name":"invoice_source_id","expression":"`invoice_source_id`"},
+              {"name":"work_order_source_id","expression":"`work_order_source_id`"},{"name":"batch_id","expression":"`batch_id`"}
+            ]}}],
+            "spec":{
+              "version":2,"widgetType":"table",
+              "encodings":{"columns":[
+                {"fieldName":"invoice_id","displayName":"Invoice"},
+                {"fieldName":"contractor","displayName":"Contractor"},
+                {"fieldName":"site","displayName":"Site"},
+                {"fieldName":"invoice_date","displayName":"Issued"},
+                {"fieldName":"work_order_id","displayName":"Order"},
+                {"fieldName":"invoice_amount","displayName":"Billed (INR)"},
+                {"fieldName":"approved_amount","displayName":"Approved (INR)"},
+                {"fieldName":"invoice_source_id","displayName":"Receipt"},
+                {"fieldName":"work_order_source_id","displayName":"Order source"},
+                {"fieldName":"batch_id","displayName":"Batch"}
+              ]},
+              "frame":{"title":"Published invoice register","showTitle":true,"description":"gold.trusted_invoices · Trace a published bill back to both source receipts.","showDescription":true}
+            }
+          },
+          "position":{"x":0,"y":15,"width":6,"height":6}
+        }
+      ]
+    },
+    {
+      "name": "repairs",
+      "displayName": "Row fixes & review",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget":{
+            "name":"fixed_receipts",
+            "queries":[{"name":"main_query","query":{"datasetName":"repair_counts","fields":[{"name":"corrected_receipts","expression":"`corrected_receipts`"}],"disaggregated":true}}],
+            "spec":{"version":2,"widgetType":"counter","encodings":{"value":{"fieldName":"corrected_receipts","displayName":"Invoices","rowNumber":0}},
+              "frame":{"title":"Invoices with corrections","showTitle":true,"description":"monitoring.receipt_repairs · Distinct receipts with a verified field change.","showDescription":false}}
+          },
+          "position":{"x":0,"y":0,"width":2,"height":2}
+        },
+        {
+          "widget":{
+            "name":"fixed_fields",
+            "queries":[{"name":"main_query","query":{"datasetName":"repair_counts","fields":[{"name":"corrected_fields","expression":"`corrected_fields`"}],"disaggregated":true}}],
+            "spec":{"version":2,"widgetType":"counter","encodings":{"value":{"fieldName":"corrected_fields","displayName":"Fields","rowNumber":0}},
+              "frame":{"title":"Fields corrected","showTitle":true,"description":"monitoring.receipt_repairs · One invoice can have several corrected fields.","showDescription":false}}
+          },
+          "position":{"x":2,"y":0,"width":2,"height":2}
+        },
+        {
+          "widget":{
+            "name":"retried_receipts",
+            "queries":[{"name":"main_query","query":{"datasetName":"repair_counts","fields":[{"name":"recovered","expression":"`recovered`"}],"disaggregated":true}}],
+            "spec":{"version":2,"widgetType":"counter","encodings":{"value":{"fieldName":"recovered","displayName":"Recovered","rowNumber":0}},
+              "frame":{"title":"Extractions recovered","showTitle":true,"description":"monitoring.receipt_repairs · A successful retry does not approve an invoice.","showDescription":false}}
+          },
+          "position":{"x":4,"y":0,"width":2,"height":2}
+        },
+        {
+          "widget":{
+            "name":"source_backed_changes",
+            "queries":[{"name":"main_query","query":{"datasetName":"corrections","disaggregated":true,"fields":[
+              {"name":"source_id","expression":"`source_id`"},{"name":"field_name","expression":"`field_name`"},
+              {"name":"original_value","expression":"`original_value`"},{"name":"verified_value","expression":"`verified_value`"},
+              {"name":"outcome","expression":"`outcome`"},{"name":"resolution","expression":"`resolution`"},
+              {"name":"proof","expression":"`proof`"},{"name":"invoice_id","expression":"`invoice_id`"},{"name":"batch_id","expression":"`batch_id`"}
+            ]}}],
+            "spec":{"version":2,"widgetType":"table","encodings":{"columns":[
+              {"fieldName":"source_id","displayName":"Receipt"},{"fieldName":"field_name","displayName":"Field"},
+              {"fieldName":"original_value","displayName":"Before · AI output"},{"fieldName":"verified_value","displayName":"After · source value"},
+              {"fieldName":"outcome","displayName":"Outcome"},{"fieldName":"resolution","displayName":"How it was fixed"},
+              {"fieldName":"proof","displayName":"Original invoice excerpt"},{"fieldName":"invoice_id","displayName":"Invoice"},{"fieldName":"batch_id","displayName":"Batch"}
+            ]},"frame":{"title":"What Silver corrected","showTitle":true,"description":"Only values found in the original invoice are accepted. Bronze and the AI response stay unchanged. Source: monitoring.receipt_repairs.","showDescription":true}}
+          },
+          "position":{"x":0,"y":2,"width":6,"height":7}
+        },
+        {
+          "widget":{
+            "name":"retry_evidence",
+            "queries":[{"name":"main_query","query":{"datasetName":"recoveries","disaggregated":true,"fields":[
+              {"name":"source_id","expression":"`source_id`"},{"name":"original_value","expression":"`original_value`"},
+              {"name":"verified_value","expression":"`verified_value`"},{"name":"outcome","expression":"`outcome`"},
+              {"name":"proof","expression":"`proof`"},{"name":"resolution","expression":"`resolution`"},{"name":"extraction_run_id","expression":"`extraction_run_id`"}
+            ]}}],
+            "spec":{"version":2,"widgetType":"table","encodings":{"columns":[
+              {"fieldName":"source_id","displayName":"Receipt"},{"fieldName":"original_value","displayName":"Earlier failure"},
+              {"fieldName":"verified_value","displayName":"Retry result"},{"fieldName":"outcome","displayName":"Outcome"},
+              {"fieldName":"proof","displayName":"Business checks"},{"fieldName":"resolution","displayName":"Recovery"},{"fieldName":"extraction_run_id","displayName":"Retry run"}
+            ]},"frame":{"title":"What the retry resolved","showTitle":true,"description":"A retry recovers missing extraction data. It does not override a business hold. Source: monitoring.receipt_repairs.","showDescription":true}}
+          },
+          "position":{"x":0,"y":9,"width":6,"height":3}
+        },
+        {
+          "widget":{
+            "name":"review_evidence",
+            "queries":[{"name":"main_query","query":{"datasetName":"blocked_rows","disaggregated":true,"fields":[
+              {"name":"source_id","expression":"`source_id`"},{"name":"outcome","expression":"`outcome`"},
+              {"name":"evidence","expression":"`evidence`"},{"name":"next_step","expression":"`next_step`"},
+              {"name":"last_simulation","expression":"`last_simulation`"},{"name":"reason","expression":"`reason`"},
+              {"name":"explanation","expression":"`explanation`"},{"name":"invoice_id","expression":"`invoice_id`"}
+            ]}}],
+            "spec":{"version":2,"widgetType":"table","encodings":{"columns":[
+              {"fieldName":"source_id","displayName":"Receipt"},{"fieldName":"outcome","displayName":"Outcome"},
+              {"fieldName":"evidence","displayName":"Evidence"},{"fieldName":"next_step","displayName":"Required next step"},
+              {"fieldName":"last_simulation","displayName":"Simulation only"},{"fieldName":"reason","displayName":"Failed checks"},
+              {"fieldName":"explanation","displayName":"AI explanation"},{"fieldName":"invoice_id","displayName":"Invoice"}
+            ]},"frame":{"title":"What was kept out of Gold","showTitle":true,"description":"Invalid totals are never guessed. Simulated reviews are audit entries, not releases. Source: monitoring.invoice_operations and incident_review.","showDescription":true}}
+          },
+          "position":{"x":0,"y":12,"width":6,"height":7}
+        }
+      ]
+    },
+    {
+      "name": "readiness",
+      "displayName": "Pipeline health",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget":{
+            "name":"unaccounted",
+            "queries":[{"name":"main_query","query":{"datasetName":"overview","fields":[{"name":"unaccounted","expression":"`unaccounted`"}],"disaggregated":true}}],
+            "spec":{
+              "version":2,"widgetType":"counter","encodings":{"value":{"fieldName":"unaccounted","displayName":"Unaccounted","rowNumber":0}},
+              "frame":{"title":"Unaccounted receipts","showTitle":true,"description":"gold.business_metrics · Target: zero. Includes missing or conflicting destinations.","showDescription":false}
+            }
+          },
+          "position":{"x":0,"y":0,"width":2,"height":2}
+        },
+        {
+          "widget":{
+            "name":"retry_pending",
+            "queries":[{"name":"main_query","query":{"datasetName":"overview","fields":[{"name":"retry_pending","expression":"`retry_pending`"}],"disaggregated":true}}],
+            "spec":{
+              "version":2,"widgetType":"counter","encodings":{"value":{"fieldName":"retry_pending","displayName":"Pending","rowNumber":0}},
+              "frame":{"title":"Pending retry","showTitle":true,"description":"gold.business_metrics · Technical failures awaiting another attempt.","showDescription":false}
+            }
+          },
+          "position":{"x":2,"y":0,"width":2,"height":2}
+        },
+        {
+          "widget":{
+            "name":"duplicates",
+            "queries":[{"name":"main_query","query":{"datasetName":"overview","fields":[{"name":"duplicates","expression":"`duplicates`"}],"disaggregated":true}}],
+            "spec":{
+              "version":2,"widgetType":"counter","encodings":{"value":{"fieldName":"duplicates","displayName":"Duplicates","rowNumber":0}},
+              "frame":{"title":"Duplicate invoices","showTitle":true,"description":"gold.business_metrics · Repeat business keys, excluding technical replays.","showDescription":false}
+            }
+          },
+          "position":{"x":4,"y":0,"width":2,"height":2}
+        },
+        {
+          "widget": {
+            "name": "pipeline_status",
             "queries": [
               {
                 "name": "main_query",
                 "query": {
-                  "datasetName": "catalog_readiness",
+                  "datasetName": "pipeline_status",
                   "fields": [
-                    { "name": "layer", "expression": "`layer`" },
-                    { "name": "purpose", "expression": "`purpose`" },
-                    { "name": "schema_status", "expression": "`schema_status`" },
-                    { "name": "visible_objects", "expression": "`visible_objects`" }
+                    {
+                      "name": "batch_id",
+                      "expression": "`batch_id`"
+                    },
+                    {
+                      "name": "stage",
+                      "expression": "`stage`"
+                    },
+                    {
+                      "name": "status",
+                      "expression": "`status`"
+                    },
+                    {
+                      "name": "started_at",
+                      "expression": "`started_at`"
+                    },
+                    {
+                      "name": "ended_at",
+                      "expression": "`ended_at`"
+                    },
+                    {
+                      "name": "duration_seconds",
+                      "expression": "`duration_seconds`"
+                    },
+                    {
+                      "name": "rows_in",
+                      "expression": "`rows_in`"
+                    },
+                    {
+                      "name": "rows_new",
+                      "expression": "`rows_new`"
+                    },
+                    {
+                      "name": "rows_replayed",
+                      "expression": "`rows_replayed`"
+                    },
+                    {"name":"rows_out","expression":"`rows_out`"},
+                    {"name":"run_id","expression":"`run_id`"},
+                    {
+                      "name": "error_category",
+                      "expression": "`error_category`"
+                    },
+                    {
+                      "name": "error_message",
+                      "expression": "`error_message`"
+                    }
                   ],
                   "disaggregated": true
                 }
               }
             ],
             "spec": {
-              "version": 1,
-              "widgetType": "table",
-              "encodings": {
-                "columns": [
-                  { "fieldName": "layer", "displayName": "Schema", "type": "string", "displayAs": "string" },
-                  { "fieldName": "purpose", "displayName": "Purpose", "type": "string", "displayAs": "string" },
-                  { "fieldName": "schema_status", "displayName": "Setup status", "type": "string", "displayAs": "string" },
-                  { "fieldName": "visible_objects", "displayName": "Tables and views", "type": "integer", "displayAs": "number" }
-                ]
-              },
+              "version":2,"widgetType":"table",
+              "encodings":{"columns":[
+                {"fieldName":"batch_id","displayName":"Batch"},
+                {"fieldName":"stage","displayName":"Stage"},
+                {"fieldName":"status","displayName":"Status"},
+                {"fieldName":"started_at","displayName":"Started"},
+                {"fieldName":"ended_at","displayName":"Ended"},
+                {"fieldName":"duration_seconds","displayName":"Duration (s)"},
+                {"fieldName":"rows_in","displayName":"Rows in"},
+                {"fieldName":"rows_new","displayName":"New"},
+                {"fieldName":"rows_replayed","displayName":"Replayed"},
+                {"fieldName":"rows_out","displayName":"Out"},
+                {"fieldName":"run_id","displayName":"Run ID"},
+                {"fieldName":"error_category","displayName":"Error category"},
+                {"fieldName":"error_message","displayName":"Error"}
+              ]},
               "frame": {
-                "title": "CivicGuard AI | Schema readiness",
+                "title": "Latest run by batch and stage",
                 "showTitle": true,
-                "description": "Source: krishna_bhandari.information_schema.schemata and tables. Not visible means missing or inaccessible. Ready confirms schema visibility, not ingestion.",
+                "description": "monitoring.pipeline_runs · Bronze counts both feeds. Extraction input counts AI calls; replayed counts cached payloads.",
                 "showDescription": true
               }
             }
           },
-          "position": { "x": 0, "y": 0, "width": 6, "height": 5 }
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget":{
+            "name":"batch_reconciliation",
+            "queries":[{"name":"main_query","query":{"datasetName":"batch_health","disaggregated":true,"fields":[
+              {"name":"batch_id","expression":"`batch_id`"},{"name":"invoices","expression":"`invoices`"},
+              {"name":"orders","expression":"`orders`"},{"name":"published","expression":"`published`"},
+              {"name":"held","expression":"`held`"},{"name":"duplicates","expression":"`duplicates`"},
+              {"name":"dependencies","expression":"`dependencies`"},{"name":"late_arrivals","expression":"`late_arrivals`"},
+              {"name":"not_scored","expression":"`not_scored`"},{"name":"unaccounted","expression":"`unaccounted`"}
+            ]}}],
+            "spec":{
+              "version":2,"widgetType":"table",
+              "encodings":{"columns":[
+                {"fieldName":"batch_id","displayName":"Batch"},
+                {"fieldName":"invoices","displayName":"Invoices"},
+                {"fieldName":"orders","displayName":"Work orders"},
+                {"fieldName":"published","displayName":"Published"},
+                {"fieldName":"held","displayName":"Held"},
+                {"fieldName":"duplicates","displayName":"Duplicates"},
+                {"fieldName":"dependencies","displayName":"Missing / drift"},
+                {"fieldName":"late_arrivals","displayName":"Late"},
+                {"fieldName":"not_scored","displayName":"Not scored"},
+                {"fieldName":"unaccounted","displayName":"Unaccounted"}
+              ]},
+              "frame":{"title":"Feed volumes and quality by batch","showTitle":true,"description":"monitoring.feed_counts and gold.business_metrics · Missing / drift counts invoices with missing orders or schema changes.","showDescription":true}
+            }
+          },
+          "position":{"x":0,"y":7,"width":6,"height":4}
+        },
+        {
+          "widget":{
+            "name":"new_vs_replayed",
+            "queries":[{"name":"main_query","query":{"datasetName":"ingestion_runs","disaggregated":true,"fields":[
+              {"name":"attempt","expression":"`attempt`"},{"name":"rows_new","expression":"`rows_new`"},{"name":"rows_replayed","expression":"`rows_replayed`"}
+            ]}}],
+            "spec":{
+              "version":3,"widgetType":"bar",
+              "encodings":{
+                "x":{"fieldName":"attempt","scale":{"type":"categorical"},"axis":{"hideTitle":true}},
+                "y":{"fields":[{"fieldName":"rows_new","displayName":"New"},{"fieldName":"rows_replayed","displayName":"Replayed"}],"scale":{"type":"quantitative"},"axis":{"title":"Receipts"}},
+                "color":{"legend":{"hideTitle":true,"position":"bottom"}}
+              },
+              "mark":{"layout":"stack","colors":["#117D76","#E5A138"]},
+              "frame":{"title":"Bronze intake by run (IST)","showTitle":true,"description":"monitoring.pipeline_runs · Last 12 successful attempts across both feeds.","showDescription":true}
+            }
+          },
+          "position":{"x":0,"y":11,"width":3,"height":6}
+        },
+        {
+          "widget":{
+            "name":"rule_results",
+            "queries":[{"name":"main_query","query":{"datasetName":"rules","disaggregated":true,"fields":[
+              {"name":"rule_code","expression":"`rule_code`"},{"name":"failed_count","expression":"`failed_count`"},
+              {"name":"checked_count","expression":"`checked_count`"},{"name":"sources","expression":"`sources`"},
+              {"name":"batch_id","expression":"`batch_id`"},{"name":"stage","expression":"`stage`"}
+            ]}}],
+            "spec":{
+              "version":2,"widgetType":"table",
+              "encodings":{"columns":[
+                {"fieldName":"rule_code","displayName":"Rule"},
+                {"fieldName":"failed_count","displayName":"Failed"},
+                {"fieldName":"checked_count","displayName":"Checked"},
+                {"fieldName":"sources","displayName":"Source IDs"},
+                {"fieldName":"batch_id","displayName":"Batch"},
+                {"fieldName":"stage","displayName":"Stage"}
+              ]},
+              "frame":{"title":"Quality checks by rule","showTitle":true,"description":"monitoring.data_quality_logs · One receipt can fail multiple checks.","showDescription":true}
+            }
+          },
+          "position":{"x":3,"y":11,"width":3,"height":6}
         }
       ]
     }

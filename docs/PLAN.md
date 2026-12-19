@@ -37,7 +37,7 @@ Follow the Clock Tower bill from arrival to review:
 
 **How we will prove it works:** We expect **600 invoice submissions = 590 in the report + 8 held for review + 2 repeat submissions**. That accounts for every submission after retries finish. Running the same files again must not add another bill or double the ₹80,000.
 
-**What exists today:** The [sample files](../dataset/) and [schema setup](../notebooks/00_setup.sql) are ready. The automated checks, dashboard and review workflow below are planned. The figures above are test targets, not live results.
+**What exists today:** The [sample files](../dataset/), [schema setup](../notebooks/00_setup.sql), Bronze job and [Silver and Gold job](../README.md#run-silver-and-gold) are ready. Full-dataset figures above are test targets, not live results.
 
 **Scope:** One invoice per approved work order, INR only, no instalments. The synthetic examples cover streetlight maintenance in the Electricity department.
 
@@ -234,9 +234,9 @@ Our main live demonstration will focus on the excessive invoice amount.
 
 Show `INV-502` alongside it. A simple comparison with the approved amount would miss this second case. That is what the statistical check adds.
 
-## What will our dashboard look like?
+## Operations dashboard
 
-Refresh the Databricks dashboard before and after adding the fault files. These are the expected cumulative values, not live results:
+Refresh the [two-page operations dashboard](../README.md#operations-dashboard) before and after adding the fault files. These are the expected cumulative values, not live results:
 
 | KPI | After clean | After fault |
 |---|---:|---:|
@@ -263,6 +263,20 @@ The reviewer can select an invoice, inspect the original document, see the valid
 1. Select `INV-501` in a parameterised SQL notebook. Display the original invoice and order alongside the extracted total, rule results, score and AI explanation.
 2. Choose to keep the invoice on hold or request reprocessing, enter a reason and confirm the **simulation**.
 3. Append the actor, timestamp, run ID, receipt ID, action, reason, projected affected rows and `dry_run = true` to `approval_history`. Verify that only this audit entry was added. No source change, Gold release or payment is allowed.
+
+## How we think about it as Forward Deployed Engineers
+
+A working pipeline is not the deliverable. The customer's pain, in the brief's own words, is that teams *cannot tell a technical glitch from a bad document or a missing dependency*. That is an **ownership** problem, so we designed the operating model first. Full reasoning: [FDE discovery and rollout](./fde-discovery-and-rollout-2026-12-19.md).
+
+| FDE question | Our answer | Built in |
+|---|---|---|
+| Who must act on each exception? | Every rule has an owner, next action and deadline, held as configuration | `monitoring.rule_catalog` |
+| What should a reviewer do first? | One queue per owner, sorted by a transparent priority score (severity, unusualness, money, overdue) | `monitoring.exception_worklist` |
+| Can downstream teams trust today's data? | One verdict per batch: certified only with zero unaccounted receipts and zero pending retries | `gold.batch_certification` |
+| How do we prove value? | Straight-through rate (590/600), ₹80,000 under review counted once, workload by owner | Dashboard and [10_operating_model.sql](../notebooks/10_operating_model.sql) |
+| How would this be adopted? | Discovery, 2–4 weeks in shadow mode next to the clerks, then assisted mode, then production | [Rollout plan](./fde-discovery-and-rollout-2026-12-19.md#8-how-we-would-roll-this-out-for-real) |
+
+Expected routing of the 8 held bills: contractor 2 (missing and invalid totals), work-order feed team 2 (missing order, schema drift), finance reviewer 4 (over limit, unusual amount, contractor mismatch, late arrival).
 
 ## How do we maximise our evaluation score?
 
@@ -330,12 +344,12 @@ Keep risk scores in `monitoring` because they cover held invoices as well as tru
 | [00_setup.sql](../notebooks/00_setup.sql) | Create the four schemas if missing |
 | [01_stage_to_volume.py](../notebooks/01_stage_to_volume.py) | Copy the selected input pair from the bundle workspace folder to the managed landing volume |
 | `02_bronze_ingestion.sql` | Ingest the selected batch and track new versus replayed receipts |
-| `03_ai_extraction.sql` | Extract fields once per distinct payload and save evidence |
-| `04_silver_validation.sql` | Validate, deduplicate, match orders and record failures |
-| `05_anomaly_detection.sql` | Establish the historical baseline and score new invoices |
-| `06_gold_publish.sql` | Publish trusted invoices, update exceptions and reconcile counts |
+| [03_ai_extraction.sql](../notebooks/03_ai_extraction.sql) | Extract fields once per distinct payload and save evidence |
+| [04_silver_validation.sql](../notebooks/04_silver_validation.sql) | Validate, build business keys, match orders and record failures |
+| [05_anomaly_detection.sql](../notebooks/05_anomaly_detection.sql) | Establish the historical baseline and score new invoices |
+| [06_gold_publish.sql](../notebooks/06_gold_publish.sql) | Deduplicate against accepted invoices after scoring, publish trusted invoices, update exceptions and reconcile counts |
 | `07_ai_investigation.sql` | Generate grounded incident summaries and next actions |
-| `08_operations.sql` | Supply dashboard queries and the simulated review workflow |
+| [08_operations.sql](../notebooks/08_operations.sql) | Install reporting views for the [operations dashboard](../dashboards/civicguard_operations.lvdash.json). The simulated review action is a separate planned step. |
 | `09_test_evidence.sql` | Compare actual outcomes with labels, evaluate scores and verify replay safety |
 
 Run setup once. Run the Bronze job (01–02) then 03–06 for `history`, then `clean`. Trace `INV-431` to Gold before repeating for `fault`. Inspect `INV-501` in 07–08, record a simulated action, replay `fault` and run 09. Save actual query results for the submission.
