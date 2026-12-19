@@ -457,6 +457,52 @@
         "GROUP BY batch_id\n",
         "ORDER BY CASE batch_id WHEN 'history' THEN 1 WHEN 'clean' THEN 2 ELSE 3 END"
       ]
+    },
+    {
+      "name": "viz_outcomes",
+      "displayName": "Share of receipts by disposition",
+      "queryLines": [
+        "SELECT outcome, count(*) AS receipts\n",
+        "FROM krishna_bhandari.monitoring.invoice_operations\n",
+        "GROUP BY outcome"
+      ]
+    },
+    {
+      "name": "viz_billed",
+      "displayName": "Billed vs approved per matched invoice",
+      "queryLines": [
+        "SELECT source_id, invoice_id, approved_amount, invoice_amount, outcome\n",
+        "FROM krishna_bhandari.monitoring.invoice_operations\n",
+        "WHERE is_matched AND invoice_amount IS NOT NULL AND approved_amount IS NOT NULL"
+      ]
+    },
+    {
+      "name": "viz_daily",
+      "displayName": "Invoice arrivals per day by batch",
+      "queryLines": [
+        "SELECT to_date(from_utc_timestamp(arrival_time, 'Asia/Kolkata')) AS arrival_day, batch_id, count(*) AS receipts\n",
+        "FROM krishna_bhandari.monitoring.invoice_operations\n",
+        "GROUP BY ALL ORDER BY arrival_day"
+      ]
+    },
+    {
+      "name": "viz_contractor_mix",
+      "displayName": "Published value by contractor share",
+      "queryLines": [
+        "SELECT contractor, sum(invoice_amount) AS total_inr\n",
+        "FROM krishna_bhandari.gold.trusted_invoices GROUP BY contractor"
+      ]
+    },
+    {
+      "name": "viz_cumulative",
+      "displayName": "Cumulative published value over arrival time",
+      "queryLines": [
+        "SELECT to_date(from_utc_timestamp(v.arrival_time, 'Asia/Kolkata')) AS arrival_day,\n",
+        "       sum(sum(g.invoice_amount)) OVER (ORDER BY to_date(from_utc_timestamp(v.arrival_time, 'Asia/Kolkata'))) AS cumulative_inr\n",
+        "FROM krishna_bhandari.gold.trusted_invoices g\n",
+        "JOIN krishna_bhandari.silver.validated_invoices v ON v.source_id = g.invoice_source_id AND v.payload_hash = g.invoice_payload_hash\n",
+        "GROUP BY 1 ORDER BY 1"
+      ]
     }
   ],
   "pages": [
@@ -722,6 +768,20 @@
         {"widget": {"name": "dq_dim_table", "queries": [{"name": "main_query", "query": {"datasetName": "dq_dimensions", "fields": [{"name": "dimension", "expression": "`dimension`"}, {"name": "rules", "expression": "`rules`"}, {"name": "checked", "expression": "`checked`"}, {"name": "failed", "expression": "`failed`"}, {"name": "pass_pct", "expression": "`pass_pct`"}, {"name": "affected_receipts", "expression": "`affected_receipts`"}, {"name": "affected_ids", "expression": "`affected_ids`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "table", "encodings": {"columns": [{"fieldName": "dimension", "displayName": "Dimension"}, {"fieldName": "rules", "displayName": "Rules"}, {"fieldName": "checked", "displayName": "Checked"}, {"fieldName": "failed", "displayName": "Failed"}, {"fieldName": "pass_pct", "displayName": "Pass %"}, {"fieldName": "affected_receipts", "displayName": "Affected"}, {"fieldName": "affected_ids", "displayName": "Affected IDs"}]}, "frame": {"title": "Quality checks by dimension", "showTitle": true, "description": "monitoring.data_quality_logs · Every rule runs on every receipt of every batch; failures list source IDs (DOC = invoice, ORD = work order).", "showDescription": true}}}, "position": {"x": 0, "y": 8, "width": 6, "height": 5}},
         {"widget": {"name": "dq_orders_table", "queries": [{"name": "main_query", "query": {"datasetName": "dq_orders", "fields": [{"name": "batch_id", "expression": "`batch_id`"}, {"name": "received", "expression": "`received`"}, {"name": "conforming", "expression": "`conforming`"}, {"name": "schema_exceptions", "expression": "`schema_exceptions`"}, {"name": "drift_detail", "expression": "`drift_detail`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "table", "encodings": {"columns": [{"fieldName": "batch_id", "displayName": "Batch"}, {"fieldName": "received", "displayName": "Received"}, {"fieldName": "conforming", "displayName": "Conforming"}, {"fieldName": "schema_exceptions", "displayName": "Schema exceptions"}, {"fieldName": "drift_detail", "displayName": "Drift detail"}]}, "frame": {"title": "Work-order feed: received = conforming + schema exceptions", "showTitle": true, "description": "silver.work_orders · Raw JSON preserved in Bronze; the changed field is flagged, never silently mapped.", "showDescription": true}}}, "position": {"x": 0, "y": 13, "width": 3, "height": 4}},
         {"widget": {"name": "dq_fresh_table", "queries": [{"name": "main_query", "query": {"datasetName": "dq_freshness", "fields": [{"name": "batch_id", "expression": "`batch_id`"}, {"name": "invoices", "expression": "`invoices`"}, {"name": "median_lag_h", "expression": "`median_lag_h`"}, {"name": "p95_lag_h", "expression": "`p95_lag_h`"}, {"name": "max_lag_h", "expression": "`max_lag_h`"}, {"name": "over_24h", "expression": "`over_24h`"}], "disaggregated": true}}], "spec": {"version": 2, "widgetType": "table", "encodings": {"columns": [{"fieldName": "batch_id", "displayName": "Batch"}, {"fieldName": "invoices", "displayName": "Invoices"}, {"fieldName": "median_lag_h", "displayName": "Median lag (h)"}, {"fieldName": "p95_lag_h", "displayName": "P95 lag (h)"}, {"fieldName": "max_lag_h", "displayName": "Max lag (h)"}, {"fieldName": "over_24h", "displayName": "Over 24 h"}]}, "frame": {"title": "Freshness: arrival lag from source event time", "showTitle": true, "description": "silver.validated_invoices · arrival_time − event_time from the source, never the processing clock. LATE_ARRIVAL above 24 h.", "showDescription": true}}}, "position": {"x": 3, "y": 13, "width": 3, "height": 4}}
+      ]
+    },
+    {
+      "name": "visuals",
+      "displayName": "Visual insights",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {"widget": {"name": "viz_title", "multilineTextboxSpec": {"lines": ["## Visual insights", "Shares, distributions and trends from saved run evidence (no AI on refresh)."]}}, "position": {"x": 0, "y": 0, "width": 6, "height": 1}},
+        {"widget": {"name": "viz_outcome_pie", "queries": [{"name": "main_query", "query": {"datasetName": "viz_outcomes", "fields": [{"name": "outcome", "expression": "`outcome`"}, {"name": "receipts", "expression": "`receipts`"}], "disaggregated": true}}], "spec": {"version": 3, "widgetType": "pie", "encodings": {"angle": {"fieldName": "receipts", "displayName": "Receipts", "scale": {"type": "quantitative"}}, "color": {"fieldName": "outcome", "displayName": "Disposition", "scale": {"type": "categorical"}, "legend": {"hideTitle": true, "position": "bottom"}}, "label": {"show": true}}, "frame": {"title": "Disposition share", "showTitle": true, "description": "monitoring.invoice_operations ? Exactly one disposition per receipt.", "showDescription": true}}}, "position": {"x": 0, "y": 1, "width": 2, "height": 6}},
+        {"widget": {"name": "viz_issue_pie", "queries": [{"name": "main_query", "query": {"datasetName": "affected_by_type", "fields": [{"name": "issue_type", "expression": "`issue_type`"}, {"name": "receipts", "expression": "`receipts`"}], "disaggregated": true}}], "spec": {"version": 3, "widgetType": "pie", "encodings": {"angle": {"fieldName": "receipts", "displayName": "Receipts", "scale": {"type": "quantitative"}}, "color": {"fieldName": "issue_type", "displayName": "Issue type", "scale": {"type": "categorical"}, "legend": {"hideTitle": true, "position": "bottom"}}, "label": {"show": true}}, "frame": {"title": "Why receipts were kept out", "showTitle": true, "description": "exception_worklist + rule_catalog ? Technical vs source-data vs dependency.", "showDescription": true}}}, "position": {"x": 2, "y": 1, "width": 2, "height": 6}},
+        {"widget": {"name": "viz_contractor_pie", "queries": [{"name": "main_query", "query": {"datasetName": "viz_contractor_mix", "fields": [{"name": "contractor", "expression": "`contractor`"}, {"name": "total_inr", "expression": "`total_inr`"}], "disaggregated": true}}], "spec": {"version": 3, "widgetType": "pie", "encodings": {"angle": {"fieldName": "total_inr", "displayName": "INR", "scale": {"type": "quantitative"}}, "color": {"fieldName": "contractor", "displayName": "Contractor", "scale": {"type": "categorical"}, "legend": {"hideTitle": true, "position": "bottom"}}, "label": {"show": true}}, "frame": {"title": "Published value by contractor", "showTitle": true, "description": "gold.trusted_invoices ? Share of trusted INR.", "showDescription": true}}}, "position": {"x": 4, "y": 1, "width": 2, "height": 6}},
+        {"widget": {"name": "viz_scatter", "queries": [{"name": "main_query", "query": {"datasetName": "viz_billed", "fields": [{"name": "approved_amount", "expression": "`approved_amount`"}, {"name": "invoice_amount", "expression": "`invoice_amount`"}, {"name": "outcome", "expression": "`outcome`"}], "disaggregated": true}}], "spec": {"version": 3, "widgetType": "scatter", "encodings": {"x": {"fieldName": "approved_amount", "displayName": "Approved (INR)", "scale": {"type": "quantitative"}}, "y": {"fieldName": "invoice_amount", "displayName": "Billed (INR)", "scale": {"type": "quantitative"}}, "color": {"fieldName": "outcome", "displayName": "Disposition", "scale": {"type": "categorical"}, "legend": {"hideTitle": true, "position": "bottom"}}}, "frame": {"title": "Billed vs approved (each dot = one invoice)", "showTitle": true, "description": "monitoring.invoice_operations ? Dots far above the diagonal are over the approved limit (INV-501).", "showDescription": true}}}, "position": {"x": 0, "y": 7, "width": 3, "height": 7}},
+        {"widget": {"name": "viz_daily_line", "queries": [{"name": "main_query", "query": {"datasetName": "viz_daily", "fields": [{"name": "arrival_day", "expression": "`arrival_day`"}, {"name": "batch_id", "expression": "`batch_id`"}, {"name": "receipts", "expression": "`receipts`"}], "disaggregated": true}}], "spec": {"version": 3, "widgetType": "line", "encodings": {"x": {"fieldName": "arrival_day", "displayName": "Arrival day (IST)", "scale": {"type": "temporal"}}, "y": {"fieldName": "receipts", "displayName": "Receipts", "scale": {"type": "quantitative"}}, "color": {"fieldName": "batch_id", "displayName": "Batch", "scale": {"type": "categorical"}, "legend": {"hideTitle": true, "position": "bottom"}}}, "frame": {"title": "Invoice arrivals per day", "showTitle": true, "description": "monitoring.invoice_operations ? Source arrival_time, never the processing clock.", "showDescription": true}}}, "position": {"x": 3, "y": 7, "width": 3, "height": 7}},
+        {"widget": {"name": "viz_cumulative_area", "queries": [{"name": "main_query", "query": {"datasetName": "viz_cumulative", "fields": [{"name": "arrival_day", "expression": "`arrival_day`"}, {"name": "cumulative_inr", "expression": "`cumulative_inr`"}], "disaggregated": true}}], "spec": {"version": 3, "widgetType": "area", "encodings": {"x": {"fieldName": "arrival_day", "displayName": "Arrival day (IST)", "scale": {"type": "temporal"}}, "y": {"fieldName": "cumulative_inr", "displayName": "Cumulative INR", "scale": {"type": "quantitative"}}}, "mark": {"colors": ["#117D76"]}, "format": {"numberFormat": {"formatType": "numeral", "format": "0,0"}}, "frame": {"title": "Cumulative trusted value published (INR)", "showTitle": true, "description": "gold.trusted_invoices ? Running total by invoice arrival day.", "showDescription": true}}}, "position": {"x": 0, "y": 14, "width": 6, "height": 6}}
       ]
     },
     {

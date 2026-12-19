@@ -34,7 +34,7 @@ bronze      volume `landing`  (the four uploaded input files, unchanged)
 silver      extracted_invoices, work_orders, validated_invoices, quarantine_records
 gold        trusted_invoices, business_metrics (view)
 monitoring  pipeline_runs, data_quality_logs, anomaly_baseline, invoice_risk_scores,
-            ai_incident_summary, approval_history
+            ai_incident_summary, approval_history, anomaly_evaluation (aggregates from 09)
             volume `test_only` + test_answer_key   (read ONLY by 09)
 ```
 

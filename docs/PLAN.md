@@ -236,7 +236,7 @@ Show `INV-502` alongside it. A simple comparison with the approved amount would 
 
 ## Operations dashboard
 
-Refresh the [three-page operations dashboard](../README.md#operations-dashboard) before and after adding the fault files. These are the expected cumulative values; see [measured results](./evidence/test-evidence-2026-12-19.md) for the live run.
+Refresh the [six-page operations dashboard](../README.md#operations-dashboard) before and after adding the fault files. These are the expected cumulative values; see [measured results](./evidence/test-evidence-2026-12-19.md) for the live run.
 
 | KPI | After clean | After fault |
 |---|---:|---:|

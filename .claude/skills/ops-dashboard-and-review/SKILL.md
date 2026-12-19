@@ -36,6 +36,8 @@ FROM (SELECT DISTINCT dup_key, greatest(invoice_amount - approved_amount, 0) AS 
 
 Label it "excess under review", not fraud or savings. Format INR with thousands separators. Put the source table name in each widget description.
 
+Anomaly evaluation (precision, recall, confusion matrix) is shown only from `monitoring.anomaly_evaluation`, created empty by 08 and filled with aggregate counts by 09 (idempotent `MERGE`). No dashboard query may read `test_answer_key`.
+
 ## Review interface: parameterised SQL notebook
 
 Use a named parameter (`:source_id`, default `DOC-041`); Databricks SQL notebooks render it as a widget. Cells, in order:
